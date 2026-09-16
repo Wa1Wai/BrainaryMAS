@@ -1,0 +1,31 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+venv/
+.venv/
+
+# 运行时数据（本地存档，不入库）
+.brainary_store/
+experiments/output/
+
+# 环境与密钥
+.env
+
+# 课程答辩材料（含个人信息与课程材料，不入公开仓库）
+brainary-defense/
+
+# 与项目无关的本地工具产物
+node_modules/
+package.json
+package-lock.json
+.trae-html-share-packages/
+
+# 编辑器
+.vscode/
+.idea/
+
+# 系统文件
+Thumbs.db
+.DS_Store

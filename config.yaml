@@ -1,0 +1,110 @@
+project:
+  name: BrainaryMAS
+  version: 0.2.0
+model:
+  provider: ollama
+  name: qwen2.5:7b
+  base_url: http://localhost:11434
+  timeout: 60
+  max_tokens: 128
+  temperature: 0.35
+  top_p: 0.85
+village:
+  name: 遗忘之村
+  date: 春月十二日
+  time_of_day: 傍晚刚过
+npcs:
+  iron_hand:
+    name: 铁手
+    role: blacksmith
+    title: 铁匠
+    personality: 直爽、豪迈、记恩
+    greeting: 需要打造点什么？
+    location:
+    - 0.0
+    - 0.0
+    location_type: outdoor
+    gossip_personality: normal
+    connections:
+    - lily
+    - zhao
+  lily:
+    name: 莉莉
+    role: innkeeper
+    title: 旅店老板
+    personality: 热情、八卦、消息灵通
+    greeting: 欢迎光临！住店还是吃饭？
+    location:
+    - 0.8
+    - 0.4
+    location_type: meeting_hall
+    gossip_personality: gossipy
+    connections:
+    - iron_hand
+    - zhao
+    - marcus
+  zhao:
+    name: 老赵
+    role: merchant
+    title: 商人
+    personality: 精明、健谈、看人下菜
+    greeting: 来看看我的货，都是好东西！
+    location:
+    - 1.2
+    - 0.1
+    location_type: marketplace
+    gossip_personality: normal
+    connections:
+    - lily
+    - iron_hand
+  marcus:
+    name: 马库斯
+    role: elder
+    title: 长老
+    personality: 睿智、公正、谨慎
+    greeting: 年轻人，欢迎来到我们的村庄。
+    location:
+    - 5.0
+    - 4.5
+    location_type: meeting_hall
+    gossip_personality: cautious
+    connections:
+    - lily
+    - zhao
+    - iron_hand
+social_affinities:
+- - lily
+  - zhao
+  - 0.8
+- - iron_hand
+  - zhao
+  - 0.6
+- - lily
+  - marcus
+  - 0.5
+gossip:
+  hearing_radius: 1.6
+  max_pending_age: 12
+  location_multipliers:
+    marketplace: 1.5
+    meeting_hall: 1.2
+    outdoor: 1.0
+    private: 0.5
+    isolated: 0.3
+  importance_delays:
+    critical: 1
+    high: 1
+    medium: 2
+    low: 3
+  personality_spread_chances:
+    gossipy: 0.8
+    normal: 0.3
+    cautious: 0.1
+    silent: 0.0
+prices:
+  single_room: 10
+  double_room: 16
+  family_room: 25
+  suite: 40
+storage:
+  persist_dir: .brainary_store
