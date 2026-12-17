@@ -133,6 +133,16 @@ class NPCAgent:
         has_recent_talk = len(recent_conv) > 0
         text = player_input.strip()
 
+        # ── 个人记忆优先于通用世界知识 ──────────────────────────────────
+        # 确定性知识层回答的是"世界事实"（地点、价格、菜单），情景记忆回答的是
+        # "玩家自己的事"。玩家明确在问自己的事时，个人事实应优先，否则会出现
+        # "我妹妹在哪里工作"被回答成村庄地理这类记忆被遮蔽的情况。
+        if has_memory and self._is_personal_question(text):
+            for episode in memories:
+                recall = self._recall_line(episode.get("summary", ""), player_input)
+                if recall:
+                    return f"我记得你，{recall}。这回有啥事？"
+
         try:
             from brainary_mas.utils.llm_client import DialoguePolicy
             intent, slot = DialoguePolicy.classify(player_input, context)
@@ -182,6 +192,21 @@ class NPCAgent:
 
         else:
             return self._get_first_meeting_line(npc_name, title, personality)
+
+    @staticmethod
+    def _is_personal_question(text: str) -> bool:
+        """判断玩家是否在询问自己的事：含"我"且带疑问语气。
+
+        用于让个人记忆优先于通用世界知识层。"我要买绳索"这类祈使句不含疑问
+        标记，不会被误判。
+        """
+        if "我" not in text:
+            return False
+        if "？" in text or "?" in text:
+            return True
+        markers = ("吗", "呢", "什么", "哪里", "哪儿", "怎么", "多少",
+                   "谁", "哪", "几", "何时", "还记得", "记得")
+        return any(marker in text for marker in markers)
 
     @staticmethod
     def _recall_line(summary: str, current_input: str = "") -> str:
