@@ -142,14 +142,41 @@ python run_all_tests.py --quick
 
 | 指标 | 结果 | 说明 |
 |---|---|---|
-| 跨会话事实召回 recall@3 | **0.875**（7/8） | 先在会话 A 告知事实，结束会话后用自然语言提问 |
+| 跨会话事实召回 recall@3 | **1.0**（8/8） | 先在会话 A 告知事实，结束会话后用自然语言提问 |
 | 修复前算法 recall@3 | 0.125（1/8） | 同一批数据上的对照，见下方修复记录 |
 | 无记忆对照 | 0.0（0/8） | 全新 MemorySystem |
 | 记忆隔离率 | 1.0 | 只告诉 NPC A 的事实不出现在 NPC B 的任何记忆中 |
-| 重启后 recall@3 | 0.875 | 重新构造 MemorySystem，验证 JSONL 持久化 |
-| 平均检索延迟 | 约 0.06 ms | 18 条 episode 规模 |
+| 重启后 recall@3 | 1.0（8/8） | 重新构造 MemorySystem，验证 JSONL 持久化 |
+| 平均检索延迟 | 约 188 ms（语义）/ 约 0.06 ms（纯 n-gram） | 18 条 episode 规模，语义模式含 embedding 调用 |
 
-唯一未命中的探针是同义表达：事实是"我每次来都点一份炖肉"，提问是"我平时喜欢吃什么"——检索基于字符 n-gram，不具备同义词泛化能力。
+同义表达探针（事实"我每次来都点一份炖肉" vs 提问"我平时喜欢吃什么"）在纯字符 n-gram 下无法召回，由下节的语义向量检索解决；**未安装向量模型时该项回落为 0.875（7/8）**。
+
+### 语义向量检索（可选）
+
+`brainary_mas/memory/vector_store.py` 在 n-gram 完全未命中时，用 Ollama embedding 的余弦相似度补救同义表达：
+
+```bash
+ollama pull bge-m3        # 中文向量模型（对话模型 qwen2.5:7b 不支持 embedding）
+```
+
+- 模型名、阈值配置在 `config.yaml` 的 `model.embedding_name` / `model.semantic_threshold`；
+- 向量用标准库存储（JSON）与计算（余弦相似度），不引入 numpy / faiss；
+- **未安装向量模型时自动回退到纯 n-gram**，离线、CI 与现有测试行为完全不变。
+
+实测（bge-m3，1024 维）相似度分布——同义 0.69–0.78，无关 0.42–0.45，阈值 0.6 留有明显间隔：
+
+| 文本对 | 余弦相似度 |
+|---|---|
+| 我养过一只叫灰风的小狗 ↔ 我养过什么宠物 | 0.776 |
+| 我的生日是霜月十七 ↔ 我的生日是哪一天 | 0.771 |
+| 我每次来都点一份炖肉 ↔ 我平时喜欢吃什么 | 0.687 |
+| 我每次来都点一份炖肉 ↔ 集市的麦酒涨价了（无关） | 0.452 |
+
+**向量文本只取玩家原话**。完整 episode 文本里的任务描述（"与玩家的一次对话"）和 NPC 模板回复（"嗯。"）会稀释语义：同一查询对完整文本只有 0.597（低于阈值），只取玩家原话则是 0.687，同时无关 episode 从 0.468 降到 0.433。
+
+> 环境提示：在启用 Vulkan 后端（`OLLAMA_VULKAN=true`）的机器上，Ollama 的 embedding 会报
+> `llama-server process has terminated: exit status 5`。改用 CPU 后端启动即可：
+> `OLLAMA_VULKAN=false ollama serve`。
 
 ### 修复记录（探针驱动）
 
@@ -159,7 +186,7 @@ python run_all_tests.py --quick
 2. **情景记忆的中文检索失效**。`query.split()` 把中文整句当成一个词项，几乎不会命中，检索退化为纯激活度排序。现与语义层统一为"英文数字按词 + 中文去停用字的单字与双字 gram"。
 3. **打分把相关性与激活度线性相加**（`0.6*activation + 0.4*match`），新写入的无关记录凭更高激活度就能压过更早但相关的记录。现改为分层打分：命中的记录恒排在未命中之前，层内按 `match + 0.25*activation` 排序。
 
-此外修复了两处工程问题：打工与购买分支提前 return 导致这类对话不写入三层记忆（NPC 被问"我刚才说了什么"时答不上来）；`run_all_tests.py` 调用了 `main.py` 中并不存在的 `--experiment` / `--experiment3` 参数。
+此外修复了三处工程问题：打工与购买分支提前 return 导致这类对话不写入三层记忆（NPC 被问"我刚才说了什么"时答不上来）；`run_all_tests.py` 调用了 `main.py` 中并不存在的 `--experiment` / `--experiment3` 参数；玩家问自己的事时记忆回忆被通用世界知识遮蔽（见下节）。
 
 ## 端到端记忆对照实验
 
@@ -167,26 +194,27 @@ python run_all_tests.py --quick
 
 | 指标 | Baseline（无记忆） | Brainary（三层记忆） |
 |---|---|---|
-| 跨会话事实召回 | 0.0（0/6） | **0.833（5/6）** |
+| 跨会话事实召回 | 0.0（0/6） | **1.0（6/6）** |
 | 情景记忆条数 | 0 | 6 |
 | 平均响应延迟 | 约 0.04 ms | 约 3.0 ms |
 
 ```bash
-python main.py --experiment    # 确定性模式，可复现
-python main.py --experiment --llm  # 用 Ollama 生成回复
-python main.py --visualize     # 文字对比 + PNG 图表
+python main.py --experiment         # 确定性模式，可复现
+python main.py --experiment --llm   # 用 Ollama 生成回复
+python main.py --visualize          # 文字对比 + PNG 图表
 ```
 
-唯一未命中的探针是长老马库斯：他对"在哪里"这类提问优先走确定性地点知识层，记忆回忆被遮蔽。
+玩家问自己的事时（含"我"且带疑问语气），检索到的相关情景记忆优先于确定性世界知识层——否则"我妹妹在哪里工作"会被回答成村庄地理。这一改动把该实验的召回从 5/6 提升到 6/6。
 
 > 这项实验早期版本的三个指标都不可靠（中文按空格分词的"回应多样性"恒接近 1.0、"个性化"是固定关键词命中率、Baseline 还被 `set_fixed_dialogue` 额外削弱），已整体重写。
 
 ## 已知限制
 
-- **检索是字符 n-gram 匹配，不是向量检索**，无法处理同义表达（见探针未命中项）。
-- **记忆回忆可能被确定性回复遮蔽**：当玩家提问命中价格、地点、任务等确定性分支时，NPC 不会复述记忆（见对照实验的未命中项）。
+- **语义检索依赖本地向量模型**：未执行 `ollama pull bge-m3` 时自动回退到字符 n-gram，同义表达无法召回（探针 recall@3 回落为 0.875）。语义模式下单次检索约 188 ms（含 embedding 调用），比纯 n-gram 的 0.06 ms 慢三个数量级。
+- **向量模型必须在 CPU 后端运行**：启用 Vulkan 时 Ollama 的 embedding 会崩溃（见语义检索一节的环境提示）。
+- **个人记忆优先只在确定性回复层生效**：LLM 模式下由模型依据 prompt 中的记忆自行决定是否复述。
 - **`api_server.py` 已从约 2150 行拆到 424 行**（HTML 模板外置到 `brainary_mas/web/templates/`），但路由与业务调用仍在同一文件，尚未按资源拆成独立模块。
-- **`config.yaml` 只有部分段落生效**：`model` 与 `gossip.hearing_radius` / `gossip.max_pending_age` 已接入；`npcs`、`village`、`prices`、`social_affinities` 及 gossip 的其余键仍由代码内置，改配置不生效（详见 `brainary_mas/config/settings.py`）。
+- **`config.yaml` 只有部分段落生效**：`model`（含 embedding 配置）与 `gossip.hearing_radius` / `gossip.max_pending_age` 已接入；`npcs`、`village`、`prices`、`social_affinities` 及 gossip 的其余键仍由代码内置，改配置不生效（详见 `brainary_mas/config/settings.py`）。
 - **业务锁只保证写入正确性**，不是并发性能优化；未做压测。
 
 ## 项目结构
@@ -194,7 +222,7 @@ python main.py --visualize     # 文字对比 + PNG 图表
 ```
 brainary_mas/
 ├── agent/           # NPC Agent、Supervisor、Gossip、协作内核、技能注册表
-├── memory/          # 三层记忆系统（working / episodic / semantic）
+├── memory/          # 三层记忆系统（working / episodic / semantic）+ 可选语义向量检索
 ├── demo/            # 游戏场景、任务系统、CLI 交互
 ├── utils/           # LLM 客户端、游戏日志
 ├── config/          # 提示工程 YAML、RAG 配置、情绪常量、config.yaml 加载
@@ -226,6 +254,8 @@ model:
   max_tokens: 256        # 单次回复上限，128 时偶尔在句末截断
   temperature: 0.35
   top_p: 0.85
+  embedding_name: bge-m3 # 语义检索用的向量模型（需 ollama pull bge-m3）
+  semantic_threshold: 0.6  # 余弦相似度达到该值才算语义命中
 gossip:
   hearing_radius: 1.6    # 真实传播模式的听觉半径
   max_pending_age: 12    # 待投递消息超过此轮数后过期遗忘
