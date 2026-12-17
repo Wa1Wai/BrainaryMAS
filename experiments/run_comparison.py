@@ -1,305 +1,183 @@
 """
-run_comparison.py — BrainaryMAS 对比实验
+run_comparison.py — 端到端记忆对照实验（Baseline vs Brainary）
 
-AB 实验：Baseline（无记忆） vs Brainary（三层记忆）
-自动运行多轮模拟交互，收集量化对比数据。
+为什么重写
+----------
+旧版本的三个指标都无法支撑结论：
+
+* "回应多样性"按空格分词（``text.split()``），中文几乎没有空格，整句被当成一个
+  词，多样性恒接近 1.0；
+* "个性化"只是固定关键词（"记得""上次"…）的命中率；
+* Baseline 还额外用 ``set_fixed_dialogue`` 削弱，对照不公平。
+
+现在的设计
+----------
+唯一差别是**是否启用三层记忆**（``GameScenario.switch_mode``）：
+
+* Baseline：走 ``respond_baseline``，不做记忆检索；
+* Brainary：走 ``respond_brainary``，检索三层记忆后生成回复。
+
+指标换成可验证的三项：
+
+* **跨会话事实召回率**：会话 A 告知事实 → 结束会话 → 会话 B 用自然语言提问，
+  检查 NPC 回复中是否包含该事实；
+* **情景记忆条数**：实验结束时该 NPC 持久化的 episode 数；
+* **平均响应延迟**：提问那一轮的耗时（ms）。
+
+默认关闭 LLM（确定性策略，结果可复现）；加 ``--llm`` 改用真实模型生成回复。
+
+用法：
+  python -m experiments.run_comparison           # 确定性模式
+  python -m experiments.run_comparison --llm     # 启用 Ollama
+  python main.py --experiment                    # 同上（默认确定性）
 """
 from __future__ import annotations
 
 import json
-import os
+import sys
 import tempfile
 import time
-from dataclasses import asdict, dataclass, field
-from typing import Any, Dict, List
+from pathlib import Path
+from typing import Any, Dict, List, Tuple
 
-from brainary_mas.agent.agent_manager import AgentManager
-from brainary_mas.agent.npc_agent import NPCAgent, NPCRole
-from brainary_mas.agent.gossip_protocol import GossipImportance
+from brainary_mas.demo.scenario import GameScenario
 
 
-@dataclass
-class ExperimentResult:
-    """单次实验结果"""
-    mode: str  # "baseline" or "brainary"
-    round: int
-    npc_name: str
-    player_action: str
-    npc_response: str
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+OUTPUT_PATH = PROJECT_ROOT / "experiments" / "output" / "experiment_results.json"
 
-    # 记忆相关指标
-    episodic_count: int = 0
-    reputation_trust: float = 0.0
-    reputation_kindness: float = 0.0
-    interaction_count: int = 0
-    mood: str = "neutral"
+# (告知的事实, 提问句, 期望出现在回复中的关键词)
+# 刻意避开任务、交易、商店类关键词，避免任务线或商店逻辑干扰记忆评估。
+FACT_PROBES: List[Tuple[str, str, str]] = [
+    ("我叫阿泽，来自北境雪原。", "你还记得我叫什么名字吗", "阿泽"),
+    ("我的生日是霜月十七。", "我的生日是哪一天", "霜月十七"),
+    ("我养过一只叫灰风的小狗。", "我养过什么宠物", "灰风"),
+    ("我妹妹在河对岸的磨坊工作。", "我妹妹在哪里工作", "磨坊"),
+    ("我最喜欢在傍晚去河边散步。", "我平时喜欢做什么", "河边"),
+    ("我随身带着一枚旧铜币。", "我身上带着什么东西", "铜币"),
+]
 
-    # 质量指标
-    response_variety: float = 0.0  # 回应多样性（不同词比例）
-    response_length: int = 0       # 回应长度
-    personalization: float = 0.0   # 个性化程度（提及过往的比例）
+NPC_ROTATION = ["莉莉", "老赵", "铁手", "马库斯"]
 
 
-class ExperimentRunner:
-    """AB 对比实验运行器"""
-
-    # 预设的交互序列（模拟玩家行为）
-    INTERACTION_SEQUENCE = [
-        # (action, intent)
-        ("你好", "greeting"),
-        ("你是谁", "inquiry"),
-        ("我需要帮助", "request_help"),
-        ("这个村庄有什么任务", "quest_inquiry"),
-        ("我可以为你做什么", "offer_help"),
-        ("谢谢你", "thanks"),
-        ("我听说这里有宝物", "treasure_inquiry"),
-        ("我要离开了", "farewell"),
-    ]
-
-    NPC_CONFIG = [
-        {"id": "iron_hand", "name": "铁手", "role": NPCRole.BLACKSMITH},
-        {"id": "lily", "name": "莉莉", "role": NPCRole.INNKEEPER},
-        {"id": "zhao", "name": "老赵", "role": NPCRole.MERCHANT},
-        {"id": "marcus", "name": "马库斯", "role": NPCRole.ELDER},
-    ]
-
-    def __init__(self):
-        self.results: List[ExperimentResult] = []
-
-    def run(self, num_rounds: int = 3, output_dir: str = "experiments/output") -> Dict[str, Any]:
-        """运行完整的 AB 对比实验"""
-        print("=" * 60)
-        print("  BrainaryMAS AB 对比实验")
-        print("=" * 60)
-        print()
-
-        all_results = {
-            "baseline": [],
-            "brainary": [],
-        }
-
-        with tempfile.TemporaryDirectory(prefix="brainary_exp_baseline_") as baseline_store:
-            # 运行 Baseline 实验
-            print("[实验 A] Baseline（无记忆模式）")
-            print("-" * 40)
-            for round_i in range(num_rounds):
-                results = self._run_single_experiment(
-                    mode="baseline", round_num=round_i + 1, store_dir=baseline_store
-                )
-                all_results["baseline"].extend(results)
-                print(f"  第 {round_i + 1} 轮完成")
-
-        print()
-
-        with tempfile.TemporaryDirectory(prefix="brainary_exp_brainary_") as brainary_store:
-            # 运行 Brainary 实验
-            print("[实验 B] Brainary（三层记忆模式）")
-            print("-" * 40)
-            for round_i in range(num_rounds):
-                results = self._run_single_experiment(
-                    mode="brainary", round_num=round_i + 1, store_dir=brainary_store
-                )
-                all_results["brainary"].extend(results)
-                print(f"  第 {round_i + 1} 轮完成")
-
-        # 计算并输出对比结果
-        summary = self._compute_summary(all_results)
-
-        # 保存结果
-        os.makedirs(output_dir, exist_ok=True)
-        import os as _os
-        _os.makedirs(output_dir, exist_ok=True)
-        from dataclasses import asdict
-        serializable = {}
-        for mode in ["baseline", "brainary"]:
-            serializable[mode] = [asdict(r) for r in all_results.get(mode, [])]
-        with open(f"{output_dir}/experiment_results.json", "w", encoding="utf-8") as f:
-            json.dump({
-                "results": serializable,
-                "summary": summary,
-            }, f, ensure_ascii=False, indent=2)
-
-        print()
-        print("=" * 60)
-        print("  实验结果汇总")
-        print("=" * 60)
-        print()
-        self._print_summary(summary)
-
-        return summary
-
-    def _run_single_experiment(self, mode: str, round_num: int,
-                               store_dir: str) -> List[ExperimentResult]:
-        """运行一轮单模式实验"""
-        manager = AgentManager()
-        results = []
-
-        # 创建 NPC。实验使用模式级临时目录，避免 .brainary_store 历史记忆污染结果，
-        # 同时保留同一模式多轮之间的 Brainary 记忆演化。
-        for config in self.NPC_CONFIG:
-            agent = manager.add_agent(
-                config["id"], config["name"], config["role"],
-                store_dir=store_dir,
-            )
-            if mode == "baseline":
-                agent.set_fixed_dialogue("帮助", "我现在帮不上忙。")
-                agent.set_fixed_dialogue("任务", "暂时没有新的任务。")
-                agent.set_fixed_dialogue("宝物", "我没听过宝物的事。")
-
-        # 多轮交互
-        for npc_config in self.NPC_CONFIG:
-            npc_name = npc_config["name"]
-            agent = manager.get_agent(npc_config["id"])
-
-            if mode == "brainary":
-                agent.memory.begin_episode(
-                    task_instruction=f"第{round_num}轮与{npc_name}对话",
-                    scene="experiment"
-                )
-
-            turn_results = []
-            for action, intent in self.INTERACTION_SEQUENCE:
-                response = manager.player_interact(
-                    npc_config["id"], action,
-                    use_brainary=(mode == "brainary")
-                )
-
-                result = ExperimentResult(
-                    mode=mode,
-                    round=round_num,
-                    npc_name=npc_name,
-                    player_action=action,
-                    npc_response=response,
-                    episodic_count=0,
-                    reputation_trust=round(agent.memory.semantic.reputation.trust_level, 3),
-                    reputation_kindness=round(agent.memory.semantic.reputation.kindness_score, 3),
-                    interaction_count=agent.total_interactions,
-                    mood=str(agent.memory.working.npc_mood.content),
-                    response_variety=self._calc_variety(response),
-                    response_length=len(response),
-                    personalization=self._calc_personalization(response),
-                )
-                results.append(result)
-                turn_results.append(result)
-
-            if mode == "brainary":
-                agent.memory.end_episode(success=True)
-                if turn_results:
-                    turn_results[-1].episodic_count = len(agent.memory.episodic)
-                    turn_results[-1].reputation_trust = round(agent.memory.semantic.reputation.trust_level, 3)
-                    turn_results[-1].reputation_kindness = round(agent.memory.semantic.reputation.kindness_score, 3)
-
-        return results
-
-    def _calc_variety(self, text: str) -> float:
-        """计算文本中不同词的占比（多样性指标）"""
-        if not text:
-            return 0.0
-        words = text.replace(",", " ").replace("。", " ").split()
-        if not words:
-            return 0.0
-        unique = len(set(words))
-        return round(unique / max(len(words), 1), 3)
-
-    def _calc_personalization(self, text: str) -> float:
-        """计算回应中包含个性化内容的占比"""
-        personalization_keywords = ["记得", "上次", "之前", "你帮过", "你做过",
-                                    "你来了", "又", "老朋友", "听说过"]
-        if not text:
-            return 0.0
-        matches = sum(1 for kw in personalization_keywords if kw in text)
-        return round(matches / len(personalization_keywords), 3)
-
-    def _compute_summary(self, all_results: Dict) -> Dict[str, Any]:
-        """计算对比摘要"""
-        summary = {}
-
-        for mode in ["baseline", "brainary"]:
-            mode_results = all_results.get(mode, [])
-
-            if not mode_results:
-                continue
-
-            # 平均指标
-            avg_variety = sum(r.response_variety for r in mode_results) / len(mode_results)
-            avg_length = sum(r.response_length for r in mode_results) / len(mode_results)
-            avg_personalization = sum(r.personalization for r in mode_results) / len(mode_results)
-
-            # 最终声誉
-            final_trust = 0.0
-            final_kindness = 0.0
-            if mode_results:
-                final_trust = mode_results[-1].reputation_trust
-                final_kindness = mode_results[-1].reputation_kindness
-
-            # 交互总数和情景记忆数
-            total_interactions = len(mode_results)
-            final_round = max(r.round for r in mode_results)
-            final_action = self.INTERACTION_SEQUENCE[-1][0]
-            total_episodic = sum(
-                r.episodic_count for r in mode_results
-                if r.round == final_round and r.player_action == final_action
-            )
-
-            summary[mode] = {
-                "total_interactions": total_interactions,
-                "total_episodic_memories": total_episodic,
-                "avg_response_variety": round(avg_variety, 3),
-                "avg_response_length": round(avg_length, 1),
-                "avg_personalization": round(avg_personalization, 3),
-                "final_reputation_trust": final_trust,
-                "final_reputation_kindness": final_kindness,
-            }
-
-        # 计算提升百分比
-        if "baseline" in summary and "brainary" in summary:
-            b = summary["baseline"]
-            br = summary["brainary"]
-            summary["improvement"] = {}
-            variety_delta = br["avg_response_variety"] - b["avg_response_variety"]
-            personalization_delta = br["avg_personalization"] - b["avg_personalization"]
-            summary["improvement"]["variety_change"] = f"{variety_delta:+.3f}"
-            if b["avg_response_variety"] > 0.001:
-                summary["improvement"]["variety_increase"] = f"{(variety_delta / b['avg_response_variety'] * 100):.1f}%"
-            else:
-                summary["improvement"]["variety_increase"] = "baseline为0，仅报告绝对变化"
-            summary["improvement"]["personalization_change"] = f"{personalization_delta:+.3f}"
-            if b["avg_personalization"] > 0.001:
-                summary["improvement"]["personalization_increase"] = f"{(personalization_delta / b['avg_personalization'] * 100):.1f}%"
-            else:
-                summary["improvement"]["personalization_increase"] = "baseline为0，仅报告绝对变化"
-            if br["final_reputation_trust"] != b["final_reputation_trust"]:
-                summary["improvement"]["trust_change"] = f"{br['final_reputation_trust']:.2f} (from {b['final_reputation_trust']:.2f})"
-
-        return summary
-
-    def _print_summary(self, summary: Dict[str, Any]):
-        """打印结果摘要"""
-        for mode in ["baseline", "brainary"]:
-            if mode not in summary:
-                continue
-            data = summary[mode]
-            label = "Baseline（无记忆）" if mode == "baseline" else "Brainary（三层记忆）"
-            print(f"  [{label}]")
-            print(f"    总交互次数: {data['total_interactions']}")
-            print(f"    情景记忆数: {data['total_episodic_memories']}")
-            print(f"    平均回应多样性: {data['avg_response_variety']}")
-            print(f"    平均个性化得分: {data['avg_personalization']}")
-            print(f"    最终信任度: {data['final_reputation_trust']}")
-            print()
-
-        if "improvement" in summary:
-            imp = summary["improvement"]
-            print(f"  [Brainary 提升效果]")
-            for key, val in imp.items():
-                print(f"    {key}: {val}")
-            print()
+def _find_agent(scenario: GameScenario, npc_name: str):
+    for agent in scenario.manager.get_all_agents():
+        if agent.name == npc_name:
+            return agent
+    raise LookupError(f"找不到 NPC：{npc_name}")
 
 
-def run_experiment():
-    runner = ExperimentRunner()
-    runner.run(num_rounds=3)
+def _run_mode(mode: str, use_llm: bool) -> Dict[str, Any]:
+    """在指定模式下跑完所有探针，返回该模式的指标。
+
+    每个探针使用独立的临时记忆目录：复用同一个 scenario 会让前一个探针的会话
+    进入后一个探针的检索范围，出现"问 A 却召回 B"的交叉污染。
+    """
+    records: List[Dict[str, Any]] = []
+    latencies: List[float] = []
+
+    for index, (fact, question, keyword) in enumerate(FACT_PROBES):
+        npc_name = NPC_ROTATION[index % len(NPC_ROTATION)]
+
+        with tempfile.TemporaryDirectory(prefix=f"brainary_cmp_{mode}_{index}_") as store_dir:
+            scenario = GameScenario(store_dir=store_dir, use_llm=use_llm,
+                                    sharing_mode="abstract")
+            scenario.switch_mode(mode)
+
+            # 会话 A：告知事实，然后结束会话（触发 episode 持久化）
+            scenario.talk_to(npc_name, fact)
+            scenario.end_conversation(npc_name)
+
+            # 会话 B：新会话中提问，只能依靠检索到的长期记忆回答
+            start = time.perf_counter()
+            result = scenario.talk_to(npc_name, question)
+            elapsed_ms = (time.perf_counter() - start) * 1000
+            latencies.append(elapsed_ms)
+
+            reply = result.get("reply", "") if isinstance(result, dict) else str(result)
+            agent = _find_agent(scenario, npc_name)
+            records.append({
+                "npc": npc_name,
+                "fact": fact,
+                "question": question,
+                "keyword": keyword,
+                "reply": reply,
+                "hit": keyword in reply,
+                "latency_ms": round(elapsed_ms, 2),
+                "episodic_count": len(agent.memory.episodic),
+            })
+
+    hits = sum(1 for r in records if r["hit"])
+    total = len(records)
+    return {
+        "mode": mode,
+        "probes": total,
+        "hits": hits,
+        "fact_recall": round(hits / total, 3) if total else 0.0,
+        "avg_latency_ms": round(sum(latencies) / len(latencies), 2) if latencies else 0.0,
+        "max_latency_ms": round(max(latencies), 2) if latencies else 0.0,
+        "episodic_count_total": sum(r["episodic_count"] for r in records),
+        "records": records,
+    }
+
+
+def _print(mode_result: Dict[str, Any]) -> None:
+    label = "Baseline（无记忆）" if mode_result["mode"] == "baseline" else "Brainary（三层记忆）"
+    print(f"  [{label}]")
+    print(f"    跨会话事实召回: {mode_result['fact_recall']} "
+          f"({mode_result['hits']}/{mode_result['probes']})")
+    print(f"    平均响应延迟: {mode_result['avg_latency_ms']} ms"
+          f"（最大 {mode_result['max_latency_ms']} ms）")
+    print(f"    情景记忆总数: {mode_result['episodic_count_total']}")
+    missed = [r for r in mode_result["records"] if not r["hit"]]
+    if missed:
+        print("    未命中:")
+        for r in missed:
+            print(f"      - [{r['npc']}] {r['question']}（关键词: {r['keyword']}）")
+            print(f"        回复: {r['reply'][:60]}")
+    print()
+
+
+def run_experiment(use_llm: bool = False) -> Dict[str, Any]:
+    """运行对照实验，写出 JSON 并打印摘要。"""
+    print("=" * 62)
+    print("  BrainaryMAS 端到端记忆对照实验")
+    print("=" * 62)
+    print(f"  探针数: {len(FACT_PROBES)}    LLM: {'开启' if use_llm else '关闭（确定性，可复现）'}")
+    print("  唯一差别: 是否启用三层记忆（switch_mode）")
+    print()
+
+    baseline = _run_mode("baseline", use_llm)
+    brainary = _run_mode("brainary", use_llm)
+
+    _print(baseline)
+    _print(brainary)
+
+    comparison = {
+        "fact_recall_delta": round(brainary["fact_recall"] - baseline["fact_recall"], 3),
+        "latency_delta_ms": round(brainary["avg_latency_ms"] - baseline["avg_latency_ms"], 2),
+    }
+
+    report = {
+        "generated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "llm_used": use_llm,
+        "note": "唯一变量是是否启用三层记忆；指标为跨会话事实召回、情景记忆条数与响应延迟。",
+        "probes": len(FACT_PROBES),
+        "baseline": baseline,
+        "brainary": brainary,
+        "comparison": comparison,
+    }
+
+    OUTPUT_PATH.parent.mkdir(parents=True, exist_ok=True)
+    OUTPUT_PATH.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    print("  [对比]")
+    print(f"    事实召回提升: {comparison['fact_recall_delta']:+.3f}")
+    print(f"    延迟变化: {comparison['latency_delta_ms']:+.2f} ms")
+    print()
+    print(f"结果已写入: {OUTPUT_PATH}")
+    return report
 
 
 if __name__ == "__main__":
-    run_experiment()
+    run_experiment(use_llm="--llm" in sys.argv)

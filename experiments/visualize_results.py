@@ -1,201 +1,134 @@
 """
-visualize_results.py — 实验结果可视化
+visualize_results.py — 对照实验结果可视化
 
-生成对比图表，展示 Brainary 记忆系统带来的提升。
-需要安装 matplotlib。
+读取 ``experiments/output/experiment_results.json``（由 ``run_comparison.py`` 生成），
+打印文字版对比，并可选生成 PNG 图表（需要 matplotlib）。
+
+旧版本依赖已被移除的 ``ExperimentResult`` 数据类，且图表画的是不可靠的
+"回应多样性 / 个性化"指标；现在改为与新实验一致的指标：跨会话事实召回、
+响应延迟、情景记忆条数。
+
+用法：
+  python main.py --experiment      # 先生成结果
+  python main.py --visualize       # 再可视化
 """
+from __future__ import annotations
+
 import json
-import os
-from typing import Any, Dict, List
+from pathlib import Path
+from typing import Any, Dict
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_PATH = PROJECT_ROOT / "experiments" / "output" / "experiment_results.json"
+DEFAULT_CHART = PROJECT_ROOT / "experiments" / "output" / "chart.png"
 
 
-def load_results(path: str = "experiments/output/experiment_results.json") -> Dict[str, Any]:
-    with open(path, "r", encoding="utf-8") as f:
-        return json.load(f)
+def load_results(path: Path = DEFAULT_PATH) -> Dict[str, Any]:
+    path = Path(path)
+    if not path.exists():
+        raise FileNotFoundError(
+            f"找不到实验结果：{path}\n请先运行：python main.py --experiment"
+        )
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
-from experiments.run_comparison import ExperimentResult
+def _bar(value: float, scale: float = 20.0) -> str:
+    return "#" * max(0, int(value * scale))
 
-def _dicts_to_results(data: list) -> list:
-    """将dict列表转回ExperimentResult对象"""
-    return [ExperimentResult(**d) for d in data]
 
-def print_text_chart(results: Dict[str, Any]):
-    """打印文字版的对比图表（无需 matplotlib）"""
-    data = results.get("results", {})
-    summary = results.get("summary", {})
-
-    # 每轮交互的多样性变化
-    print("=" * 60)
-    print("  回应多样性变化（值越高 = 对话越丰富）")
-    print("=" * 60)
-
-    baseline_data = _dicts_to_results(data.get("baseline", []))
-    brainary_data = _dicts_to_results(data.get("brainary", []))
-
-    if baseline_data and brainary_data:
-        # 按 NPC 分组
-        npc_names = set(r.npc_name for r in baseline_data)
-        for npc_name in sorted(npc_names):
-            b_vals = [r.response_variety for r in baseline_data if r.npc_name == npc_name]
-            br_vals = [r.response_variety for r in brainary_data if r.npc_name == npc_name]
-
-            print(f"\n  [{npc_name}]")
-            print(f"    Baseline: {sum(b_vals)/len(b_vals):.3f}  {'#' * int(sum(b_vals)/len(b_vals)*20)}")
-            print(f"    Brainary: {sum(br_vals)/len(br_vals):.3f}  {'#' * int(sum(br_vals)/len(br_vals)*20)}")
-
-    # 个性化得分对比
+def print_text_chart(report: Dict[str, Any]) -> None:
+    """打印文字版对比（无需 matplotlib）。"""
+    print("=" * 62)
+    print("  BrainaryMAS 端到端记忆对照实验")
+    print("=" * 62)
+    print(f"  生成时间: {report.get('generated_at', '未知')}")
+    print(f"  LLM: {'开启' if report.get('llm_used') else '关闭（确定性）'}")
+    print(f"  探针数: {report.get('probes', '?')}")
     print()
-    print("=" * 60)
-    print("  个性化得分（值越高 = 记忆运用越多）")
-    print("=" * 60)
 
-    if baseline_data and brainary_data:
-        for npc_name in sorted(set(r.npc_name for r in baseline_data)):
-            b_vals = [r.personalization for r in baseline_data if r.npc_name == npc_name]
-            br_vals = [r.personalization for r in brainary_data if r.npc_name == npc_name]
+    for key, label in (("baseline", "Baseline（无记忆）"), ("brainary", "Brainary（三层记忆）")):
+        data = report.get(key)
+        if not data:
+            continue
+        print(f"  [{label}]")
+        print(f"    跨会话事实召回: {data['fact_recall']} "
+              f"({data['hits']}/{data['probes']})  {_bar(data['fact_recall'])}")
+        print(f"    平均响应延迟: {data['avg_latency_ms']} ms（最大 {data['max_latency_ms']} ms）")
+        print(f"    情景记忆总数: {data['episodic_count_total']}")
+        missed = [r for r in data.get("records", []) if not r["hit"]]
+        if missed:
+            print("    未命中:")
+            for r in missed:
+                print(f"      - [{r['npc']}] {r['question']}（关键词: {r['keyword']}）")
+                print(f"        回复: {r['reply'][:60]}")
+        print()
 
-            print(f"\n  [{npc_name}]")
-            b_avg = sum(b_vals) / len(b_vals)
-            br_avg = sum(br_vals) / len(br_vals)
-            print(f"    Baseline: {b_avg:.3f}  {'#' * int(b_avg * 100)}")
-            print(f"    Brainary: {br_avg:.3f}  {'#' * int(br_avg * 100)}")
-
-    # 信任度演化
-    print()
-    print("=" * 60)
-    print("  信任度演化（Brainary模式下 NPC对玩家的态度变化）")
-    print("=" * 60)
-
-    if brainary_data:
-        for npc_name in sorted(set(r.npc_name for r in brainary_data)):
-            br_vals = [(r.round, r.reputation_trust)
-                       for r in brainary_data if r.npc_name == npc_name
-                       and r.player_action == "谢谢你"]
-            if br_vals:
-                trust_values = [v[1] for v in br_vals]
-                print(f"  [{npc_name}]: ", end="")
-                for t in trust_values:
-                    bar = "#" * max(1, int((t + 1) * 10))
-                    print(f"[{t:.2f}]", end=" ")
-                print()
-
-    # 摘要
-    print()
-    print("=" * 60)
-    print("  AB 对比摘要")
-    print("=" * 60)
-
-    for mode in ["baseline", "brainary"]:
-        if mode in summary:
-            d = summary[mode]
-            label = "Baseline（无记忆）" if mode == "baseline" else "Brainary（三层记忆）"
-            print(f"\n  [{label}]")
-            for k, v in d.items():
-                print(f"    {k}: {v}")
-
-    if "improvement" in summary:
-        print(f"\n  [Brainary 提升效果]")
-        for k, v in summary["improvement"].items():
-            print(f"    {k}: {v}")
-
+    comparison = report.get("comparison", {})
+    if comparison:
+        print("  [对比]")
+        print(f"    事实召回提升: {comparison.get('fact_recall_delta', 0):+.3f}")
+        print(f"    延迟变化: {comparison.get('latency_delta_ms', 0):+.2f} ms")
     print()
 
 
-def generate_chart_image(results: Dict[str, Any], output_path: str = "experiments/output/chart.png"):
-    """生成图表图像（需要 matplotlib）"""
+def generate_chart_image(report: Dict[str, Any], output_path: Path = DEFAULT_CHART) -> None:
+    """生成对比图表（需要 matplotlib）。"""
     try:
         import matplotlib
         matplotlib.use("Agg")
         import matplotlib.pyplot as plt
-        import numpy as np
     except ImportError:
-        print("需要安装 matplotlib 才能生成图表图像：pip install matplotlib")
+        print("需要安装 matplotlib 才能生成图表：pip install matplotlib")
         return
 
-    data = results.get("results", {})
-    summary = results.get("summary", {})
+    baseline = report.get("baseline", {})
+    brainary = report.get("brainary", {})
+    if not baseline or not brainary:
+        print("结果不完整，跳过图表生成。")
+        return
 
-    fig, axes = plt.subplots(2, 2, figsize=(12, 10))
-    fig.suptitle("BrainaryMAS AB 对比实验结果", fontsize=16)
+    fig, axes = plt.subplots(1, 3, figsize=(15, 5))
+    fig.suptitle("BrainaryMAS 端到端记忆对照实验", fontsize=15)
 
-    # 1. 回应多样性对比
-    ax1 = axes[0, 0]
-    baseline_data = _dicts_to_results(data.get("baseline", []))
-    brainary_data = _dicts_to_results(data.get("brainary", []))
+    labels = ["Baseline", "Brainary"]
+    colors = ["#FF6B6B", "#4ECDC4"]
 
-    if baseline_data and brainary_data:
-        npc_names = sorted(set(r.npc_name for r in baseline_data))
-        x = np.arange(len(npc_names))
-        width = 0.35
+    # 1. 跨会话事实召回
+    ax = axes[0]
+    values = [baseline["fact_recall"], brainary["fact_recall"]]
+    ax.bar(labels, values, color=colors)
+    for i, v in enumerate(values):
+        ax.text(i, v + 0.02, f"{v:.3f}", ha="center")
+    ax.set_ylim(0, 1.1)
+    ax.set_ylabel("recall")
+    ax.set_title("跨会话事实召回")
 
-        b_means = [np.mean([r.response_variety for r in baseline_data if r.npc_name == n]) for n in npc_names]
-        br_means = [np.mean([r.response_variety for r in brainary_data if r.npc_name == n]) for n in npc_names]
+    # 2. 平均响应延迟
+    ax = axes[1]
+    values = [baseline["avg_latency_ms"], brainary["avg_latency_ms"]]
+    ax.bar(labels, values, color=colors)
+    for i, v in enumerate(values):
+        ax.text(i, v + max(values) * 0.02, f"{v:.2f} ms", ha="center")
+    ax.set_ylabel("ms")
+    ax.set_title("平均响应延迟")
 
-        ax1.bar(x - width/2, b_means, width, label="Baseline", color="#FF6B6B")
-        ax1.bar(x + width/2, br_means, width, label="Brainary", color="#4ECDC4")
-        ax1.set_xticks(x)
-        ax1.set_xticklabels(npc_names)
-        ax1.set_ylabel("回应多样性")
-        ax1.set_title("回应多样性对比")
-        ax1.legend()
-
-    # 2. 个性化得分对比
-    ax2 = axes[0, 1]
-    if baseline_data and brainary_data:
-        b_pers = [np.mean([r.personalization for r in baseline_data if r.npc_name == n]) for n in npc_names]
-        br_pers = [np.mean([r.personalization for r in brainary_data if r.npc_name == n]) for n in npc_names]
-
-        ax2.bar(x - width/2, b_pers, width, label="Baseline", color="#FF6B6B")
-        ax2.bar(x + width/2, br_pers, width, label="Brainary", color="#4ECDC4")
-        ax2.set_xticks(x)
-        ax2.set_xticklabels(npc_names)
-        ax2.set_ylabel("个性化得分")
-        ax2.set_title("个性化程度对比")
-        ax2.legend()
-
-    # 3. 信任度演化
-    ax3 = axes[1, 0]
-    if brainary_data:
-        for npc_name in npc_names:
-            br_trust = [(r.round, r.reputation_trust)
-                        for r in brainary_data if r.npc_name == npc_name]
-            if br_trust:
-                rounds = sorted(set(r[0] for r in br_trust))
-                trust_by_round = []
-                for r in rounds:
-                    vals = [v[1] for v in br_trust if v[0] == r]
-                    trust_by_round.append(np.mean(vals))
-                ax3.plot(range(len(trust_by_round)), trust_by_round, marker="o", label=npc_name)
-        ax3.set_xlabel("对话轮次")
-        ax3.set_ylabel("信任度")
-        ax3.set_title("Brainary 模式下 NPC 信任度演化")
-        ax3.legend()
-
-    # 4. 摘要文本
-    ax4 = axes[1, 1]
-    ax4.axis("off")
-    summary_text = "AB 对比摘要\n\n"
-    for mode in ["baseline", "brainary"]:
-        if mode in summary:
-            label = "Baseline(无记忆)" if mode == "baseline" else "Brainary(有记忆)"
-            summary_text += f"[{label}]\n"
-            for k, v in summary[mode].items():
-                summary_text += f"  {k}: {v}\n"
-            summary_text += "\n"
-    if "improvement" in summary:
-        summary_text += "[Brainary提升]\n"
-        for k, v in summary["improvement"].items():
-            summary_text += f"  {k}: {v}\n"
-    ax4.text(0.1, 0.5, summary_text, fontsize=10, verticalalignment="center",
-             fontfamily="monospace")
+    # 3. 情景记忆条数
+    ax = axes[2]
+    values = [baseline["episodic_count_total"], brainary["episodic_count_total"]]
+    ax.bar(labels, values, color=colors)
+    for i, v in enumerate(values):
+        ax.text(i, v + max(values) * 0.02, str(v), ha="center")
+    ax.set_ylabel("episodes")
+    ax.set_title("情景记忆条数")
 
     plt.tight_layout()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
     plt.savefig(output_path, dpi=150, bbox_inches="tight")
     print(f"图表已保存到: {output_path}")
 
 
 if __name__ == "__main__":
-    results = load_results()
-    print_text_chart(results)
-    generate_chart_image(results)
+    data = load_results()
+    print_text_chart(data)
+    generate_chart_image(data)
