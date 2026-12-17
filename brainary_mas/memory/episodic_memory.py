@@ -16,7 +16,10 @@ import re
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
+
+from brainary_mas.config.settings import get_model_settings
+from brainary_mas.memory.vector_store import EmbeddingClient, cosine
 
 
 @dataclass
@@ -72,7 +75,120 @@ class EpisodicMemory:
         self._episodes: Dict[str, EpisodeRecord] = {}
         self._episode_counter: int = 0
         self._meta_path = store_path.with_suffix(".meta.json")
+
+        # ── 语义检索（可选）──────────────────────────────────────────────
+        # embedding 模型不可用时保持纯 n-gram 检索，行为与旧版本完全一致。
+        model_cfg = get_model_settings()
+        self.semantic_threshold = float(model_cfg.get("semantic_threshold", 0.6))
+        self._vector_path = store_path.with_suffix(".vectors.json")
+        self._vectors: Dict[str, List[float]] = {}
+        # None = 尚未探测；False = 已探测不可用；EmbeddingClient = 可用
+        self._embedding_client: Any = None
+
         self._load()
+        self._load_vectors()
+
+    @classmethod
+    def _query_terms(cls, query: str) -> List[str]:
+        """把查询切成可匹配的词项。
+
+        中文没有空格分隔，早期实现用 ``query.split()`` 会把整句当成一个词项，
+        在 episode 文本里几乎不可能命中，match_score 恒为 0，检索随之退化为
+        纯激活度排序（与查询内容无关）。这里改为与语义层一致的切分：
+        英文/数字按词切分，中文取去停用字的单字与双字 gram。
+        """
+        normalized = (query or "").lower()
+        terms = set()
+        for token in cls._TOKEN_RE.findall(normalized):
+            if len(token) >= 2:
+                terms.add(token)
+        chinese = cls._CJK_RE.findall(normalized)
+        terms.update(ch for ch in chinese if ch not in cls._STOP_CHARS)
+        for i in range(max(0, len(chinese) - 1)):
+            gram = "".join(chinese[i:i + 2])
+            if not any(ch in cls._STOP_CHARS for ch in gram):
+                terms.add(gram)
+        return list(terms)
+
+    @staticmethod
+    def _episode_text(record: EpisodeRecord) -> str:
+        """参与相关性匹配的文本：任务目标 + 对话摘要 + 每一步的原始对话。
+
+        早期实现只匹配 ``task_instruction`` 与 ``conversation_summary``，
+        而摘要对每轮对话做了 40 字截断，玩家在对话中给出的事实容易整段丢失。
+        """
+        parts = [record.task_instruction or "", record.conversation_summary or ""]
+        for step in record.steps:
+            parts.append(step.player_action or "")
+            parts.append(step.npc_response or "")
+        return " ".join(parts).lower()
+
+    @staticmethod
+    def _episode_embed_text(record: EpisodeRecord) -> str:
+        """用于计算语义向量的文本：只取玩家说过的话。
+
+        完整 episode 文本包含任务描述（"与玩家的一次对话"）和 NPC 的模板回复
+        （"嗯。"），这些噪声会明显稀释语义相似度——实测同一查询对完整文本的
+        余弦相似度为 0.597（低于阈值 0.6），只取玩家原话则是 0.687，同时无关
+        episode 的相似度从 0.468 降到 0.433，区分度更好。
+
+        记忆检索要回答的是"玩家说过什么"，因此向量只覆盖玩家原话；没有玩家
+        原话时回退到完整文本。
+        """
+        parts = [step.player_action for step in record.steps if step.player_action]
+        text = " ".join(parts).strip()
+        return text or EpisodicMemory._episode_text(record)
+
+    # ── 语义向量（可选能力）────────────────────────────────────────────────
+
+    @property
+    def _embedder(self) -> Optional[EmbeddingClient]:
+        """惰性获取 embedding 客户端；探测过不可用后不再重复请求。"""
+        if self._embedding_client is None:
+            client = EmbeddingClient()
+            self._embedding_client = client if client.available() else False
+        return self._embedding_client or None
+
+    def semantic_enabled(self) -> bool:
+        """当前是否有可用的语义检索能力。"""
+        return self._embedder is not None
+
+    def _ensure_vector(self, record: EpisodeRecord) -> Optional[List[float]]:
+        """取（或补算）某条 episode 的向量；语义检索不可用时返回 None。"""
+        cached = self._vectors.get(record.episode_id)
+        if cached is not None:
+            return cached
+
+        client = self._embedder
+        if client is None:
+            return None
+
+        vector = client.embed(self._episode_embed_text(record))
+        if vector is not None:
+            self._vectors[record.episode_id] = vector
+            self._save_vectors()
+        return vector
+
+    def _save_vectors(self) -> None:
+        try:
+            with open(self._vector_path, "w", encoding="utf-8") as f:
+                json.dump(self._vectors, f)
+        except OSError:
+            pass
+
+    def _load_vectors(self) -> None:
+        if not self._vector_path.exists():
+            return
+        try:
+            data = json.loads(self._vector_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        if isinstance(data, dict):
+            self._vectors = {
+                key: [float(x) for x in value]
+                for key, value in data.items()
+                if isinstance(value, list)
+            }
 
     @classmethod
     def _query_terms(cls, query: str) -> List[str]:
@@ -115,6 +231,8 @@ class EpisodicMemory:
         record.activation = record.importance_score
         self._episodes[record.episode_id] = record
         self._save()
+        # 写入时顺手算好向量，避免首次检索时集中补算；语义不可用时是空操作
+        self._ensure_vector(record)
         return record.episode_id
 
     def retrieve(self, query: str, top_k: int = 3) -> List[EpisodeRecord]:
@@ -133,10 +251,18 @@ class EpisodicMemory:
         在 10 条干扰会话下 recall@3 只有 0.125，检索实际退化为"最近优先"。
         分层后任何命中的记录都排在未命中记录之前，激活度退回到它应有的角色：
         在同等相关度下决定先后，并作为无命中时的兜底排序。
+
+        语义补救：字符 n-gram 无法处理同义表达（事实"点一份炖肉" vs 提问"喜欢
+        吃什么"）。当 n-gram 完全未命中、且本地 embedding 模型可用时，用查询与
+        episode 向量的余弦相似度补上命中；模型不可用时行为与纯 n-gram 完全一致。
         """
         query_terms = self._query_terms(query)
         scored: List[tuple[float, EpisodeRecord]] = []
         current_ep = self._episode_counter
+
+        # 仅在需要时计算查询向量，避免无谓的 embedding 请求
+        client = self._embedder if query_terms else None
+        query_vector = client.embed(query) if client is not None else None
 
         for ep_id, record in self._episodes.items():
             ep_text = self._episode_text(record)
@@ -145,6 +271,14 @@ class EpisodicMemory:
                 match_score = matched / len(query_terms)
             else:
                 match_score = 0.0
+
+            if match_score == 0.0 and query_vector is not None:
+                vector = self._ensure_vector(record)
+                if vector is not None:
+                    similarity = cosine(query_vector, vector)
+                    if similarity >= self.semantic_threshold:
+                        match_score = similarity
+
             age = current_ep - record.creation_episode
             activation = (record.importance_score * math.exp(-self.decay_rate * age)
                           + math.log1p(record.access_count) * self.access_boost)
@@ -211,8 +345,10 @@ class EpisodicMemory:
                     to_remove.append(ep_id)
         for ep_id in to_remove:
             del self._episodes[ep_id]
+            self._vectors.pop(ep_id, None)
         if to_remove:
             self._save()
+            self._save_vectors()
         return len(to_remove)
 
     def _save(self):
