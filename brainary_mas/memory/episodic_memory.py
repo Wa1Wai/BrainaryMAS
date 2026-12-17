@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -53,9 +54,15 @@ class EpisodeRecord:
 class EpisodicMemory:
     """持久化的情景记忆系统"""
 
+    # 中文检索用的停用字与切分规则，与 SemanticMemory._query_terms 保持一致，
+    # 避免情景层与语义层对同一查询给出不一致的相关性判断。
+    _STOP_CHARS = set("的了呢吗啊呀吧我你他她它是在有和就都很也这那")
+    _TOKEN_RE = re.compile(r"[a-z0-9]+")
+    _CJK_RE = re.compile(r"[\u4e00-\u9fff]")
+
     def __init__(self, store_path: Path, max_episodes: int = 1000,
-                 decay_rate: float = 0.5, access_boost: float = 0.3,
-                 prune_threshold: float = 0.05, min_activation_retrieval: float = 0.0):
+                 decay_rate: float = 0.05, access_boost: float = 0.3,
+                 prune_threshold: float = 0.005, min_activation_retrieval: float = 0.0):
         self.store_path = store_path
         self.max_episodes = max_episodes
         self.decay_rate = decay_rate
@@ -66,6 +73,41 @@ class EpisodicMemory:
         self._episode_counter: int = 0
         self._meta_path = store_path.with_suffix(".meta.json")
         self._load()
+
+    @classmethod
+    def _query_terms(cls, query: str) -> List[str]:
+        """把查询切成可匹配的词项。
+
+        中文没有空格分隔，早期实现用 ``query.split()`` 会把整句当成一个词项，
+        在 episode 文本里几乎不可能命中，match_score 恒为 0，检索随之退化为
+        纯激活度排序（与查询内容无关）。这里改为与语义层一致的切分：
+        英文/数字按词切分，中文取去停用字的单字与双字 gram。
+        """
+        normalized = (query or "").lower()
+        terms = set()
+        for token in cls._TOKEN_RE.findall(normalized):
+            if len(token) >= 2:
+                terms.add(token)
+        chinese = cls._CJK_RE.findall(normalized)
+        terms.update(ch for ch in chinese if ch not in cls._STOP_CHARS)
+        for i in range(max(0, len(chinese) - 1)):
+            gram = "".join(chinese[i:i + 2])
+            if not any(ch in cls._STOP_CHARS for ch in gram):
+                terms.add(gram)
+        return list(terms)
+
+    @staticmethod
+    def _episode_text(record: EpisodeRecord) -> str:
+        """参与相关性匹配的文本：任务目标 + 对话摘要 + 每一步的原始对话。
+
+        早期实现只匹配 ``task_instruction`` 与 ``conversation_summary``，
+        而摘要对每轮对话做了 40 字截断，玩家在对话中给出的事实容易整段丢失。
+        """
+        parts = [record.task_instruction or "", record.conversation_summary or ""]
+        for step in record.steps:
+            parts.append(step.player_action or "")
+            parts.append(step.npc_response or "")
+        return " ".join(parts).lower()
 
     def save_episode(self, record: EpisodeRecord) -> str:
         record.creation_episode = self._episode_counter
@@ -80,19 +122,36 @@ class EpisodicMemory:
 
         不修改 access_count，不写盘。
         如需更新访问计数，请在调用方使用完毕后调用 :meth:`commit_access`。
+
+        打分采用分层策略（修复前为 ``0.6 * activation + 0.4 * match_score``）：
+
+        * 命中层（match_score > 0）：``1.0 + match_score + 0.25 * activation``
+        * 未命中层（match_score == 0）：``0.25 * activation``
+
+        旧公式把相关性与激活度线性相加，新写入的无关 episode 凭借更高的激活度
+        就能压过更早但真正相关的记录——探针评估（experiments/eval_memory_probes.py）
+        在 10 条干扰会话下 recall@3 只有 0.125，检索实际退化为"最近优先"。
+        分层后任何命中的记录都排在未命中记录之前，激活度退回到它应有的角色：
+        在同等相关度下决定先后，并作为无命中时的兜底排序。
         """
-        query_lower = query.lower()
-        query_words = set(query_lower.split())
+        query_terms = self._query_terms(query)
         scored: List[tuple[float, EpisodeRecord]] = []
         current_ep = self._episode_counter
 
         for ep_id, record in self._episodes.items():
-            ep_text = (record.task_instruction + " " + record.conversation_summary).lower()
-            match_score = sum(1 for w in query_words if w in ep_text) / max(len(query_words), 1)
+            ep_text = self._episode_text(record)
+            if query_terms:
+                matched = sum(1 for term in query_terms if term in ep_text)
+                match_score = matched / len(query_terms)
+            else:
+                match_score = 0.0
             age = current_ep - record.creation_episode
             activation = (record.importance_score * math.exp(-self.decay_rate * age)
                           + math.log1p(record.access_count) * self.access_boost)
-            total = 0.6 * activation + 0.4 * match_score
+            if match_score > 0:
+                total = 1.0 + match_score + 0.25 * activation
+            else:
+                total = 0.25 * activation
             if total >= self.min_activation_retrieval:
                 scored.append((total, record))
 
@@ -126,10 +185,25 @@ class EpisodicMemory:
         episodes = sorted(self._episodes.values(), key=lambda r: r.creation_episode, reverse=True)
         return episodes[:n]
 
-    def prune(self) -> int:
+    def prune(self, keep_recent: int = 20) -> int:
+        """剪枝：删除已泛化且激活度低于阈值的旧记录，返回删除条数。
+
+        ``keep_recent`` 保护最近写入的 N 条记录。激活度的职责是决定检索排序，
+        而不是把近期对话直接从长期记忆里抹掉——早期参数组合
+        （decay_rate=0.5 + prune_threshold=0.05）会把保留窗口压到约 5 个 episode，
+        每泛化一次就清空更早的记忆，跨会话记忆实际不成立。
+        """
         current_ep = self._episode_counter
+        protected = {
+            record.episode_id
+            for record in sorted(self._episodes.values(),
+                                 key=lambda r: r.creation_episode,
+                                 reverse=True)[:keep_recent]
+        }
         to_remove = []
         for ep_id, record in self._episodes.items():
+            if ep_id in protected:
+                continue
             if record.abstracted:
                 age = current_ep - record.creation_episode
                 activation = record.importance_score * math.exp(-self.decay_rate * age)
