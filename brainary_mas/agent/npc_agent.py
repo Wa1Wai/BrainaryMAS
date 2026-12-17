@@ -6,6 +6,7 @@ NPCAgent — 游戏 NPC 智能体
 """
 from __future__ import annotations
 
+import difflib
 import time
 from enum import Enum
 from typing import Any, Dict, List, Optional
@@ -166,9 +167,11 @@ class NPCAgent:
 
         elif has_memory:
             ep = memories[0]
-            summary = ep.get("summary", "")[:15]
+            recall = self._recall_line(ep.get("summary", ""), player_input)
             if ep.get("success"):
-                return f"我记得你，上次{summary}干得不错。这回有啥事？"
+                if recall:
+                    return f"我记得你，{recall}。这回有啥事？"
+                return "我记得你，上次的事办得不错。这回有啥事？"
             else:
                 return "我记得你来过。上次事没办成，这回想重新试试？"
 
@@ -179,6 +182,42 @@ class NPCAgent:
 
         else:
             return self._get_first_meeting_line(npc_name, title, personality)
+
+    @staticmethod
+    def _recall_line(summary: str, current_input: str = "") -> str:
+        """把内部摘要转成对玩家说的自然语言，失败时返回空串。
+
+        情景记忆的摘要形如 ``玩家:我叫阿泽→莉莉:我记住了。``，早期实现直接截取
+        前 15 个字符拼进回复，玩家会看到"上次玩家:我叫阿泽，来自北境雪原。干得不错"
+        这种内部格式，且句子被硬截断。这里只取玩家原话并包成自然表达。
+
+        以下情况返回空串，由调用方改用通用话术：
+        * 摘要不是对话摘要（例如只有任务描述）；
+        * 解析出的玩家原话是疑问句，或与玩家当前这句话高度重复——把玩家刚问的
+          问题复述成"你上次说过"是明显的答非所问。
+        """
+        text = (summary or "").strip()
+        if not text or ("玩家:" not in text and "玩家：" not in text):
+            return ""
+
+        first = text.split("；")[0]
+        player_part = first.split("玩家:", 1)[1] if "玩家:" in first else first.split("玩家：", 1)[1]
+        if "→" in player_part:
+            player_part = player_part.split("→", 1)[0]
+        player_part = player_part.strip().strip("。！？!?")
+
+        if not player_part:
+            return ""
+        if player_part.endswith(("吗", "呢")) or "？" in player_part or "?" in player_part:
+            return ""
+        if current_input:
+            current = current_input.strip().strip("。！？!?")
+            if difflib.SequenceMatcher(None, player_part, current).ratio() > 0.6:
+                return ""
+
+        if len(player_part) > 40:
+            player_part = player_part[:40].rstrip("，、, ") + "…"
+        return f"你上次说过「{player_part}」"
 
     def _get_first_meeting_line(self, npc_name: str, title: str, personality: str) -> str:
         """首次见面的开场白"""
