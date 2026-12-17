@@ -6,9 +6,12 @@ model:
   name: qwen2.5:7b
   base_url: http://localhost:11434
   timeout: 60
-  max_tokens: 128
+  # 单次回复的最大 token 数。128 时开放式提问偶尔在句末被截断，现放宽到 256。
+  max_tokens: 256
   temperature: 0.35
   top_p: 0.85
+# 说明：仅 model 与 gossip 段被代码读取（见 brainary_mas/config/settings.py）。
+# npcs / village / prices / social_affinities 仍由 scenario.py 硬编码，改这里不生效。
 village:
   name: 遗忘之村
   date: 春月十二日

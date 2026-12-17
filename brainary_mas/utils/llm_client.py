@@ -17,6 +17,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from brainary_mas.agent.skill_registry import boundary_handoff_reply, role_skills
 from brainary_mas.config.mood_constants import mood_to_hint
+from brainary_mas.config.settings import get_model_settings
 
 
 RECOMMENDED_MODELS = [
@@ -899,19 +900,22 @@ class LLMClient:
 
     REASONING_MODELS = {"qwen3.5", "deepseek-r1", "qwq"}
 
-    def __init__(self, model: str = "qwen2.5:7b", base_url: str = "http://localhost:11434",
-                 timeout: int = 60, max_tokens: int = 128,
-                 temperature: float = 0.35, top_p: float = 0.85):
-        self.base_url = base_url.rstrip("/")
-        self.timeout = timeout
-        self.max_tokens = max_tokens
-        self.temperature = temperature
-        self.top_p = top_p
+    def __init__(self, model: str = "", base_url: str = "",
+                 timeout: Optional[int] = None, max_tokens: Optional[int] = None,
+                 temperature: Optional[float] = None, top_p: Optional[float] = None):
+        # 未显式传参时读取 config.yaml 的 model 段（见 brainary_mas/config/settings.py）。
+        # 早期版本参数写死在签名里，README 却说改 config.yaml 可以调整模型配置，实际不生效。
+        cfg = get_model_settings()
+        self.base_url = (base_url or cfg.get("base_url", "http://localhost:11434")).rstrip("/")
+        self.timeout = timeout if timeout is not None else int(cfg.get("timeout", 60))
+        self.max_tokens = max_tokens if max_tokens is not None else int(cfg.get("max_tokens", 256))
+        self.temperature = temperature if temperature is not None else float(cfg.get("temperature", 0.35))
+        self.top_p = top_p if top_p is not None else float(cfg.get("top_p", 0.85))
         self.cache = ResponseCache()
         self._available: Optional[bool] = None
         self._all_models: List[str] = []
         self._fallback_to_template = False
-        self.model = model or self._find_best_model()
+        self.model = model or cfg.get("name", "") or self._find_best_model()
 
     def _find_best_model(self) -> str:
         available = self._fetch_models()

@@ -12,6 +12,8 @@ import math
 import time
 from typing import Dict, List, Tuple
 
+from brainary_mas.config.settings import get_gossip_settings
+
 
 class GossipImportance(Enum):
     LOW = 1      # 日常闲聊
@@ -81,8 +83,11 @@ class GossipProtocol:
         self._gossip_personalities: Dict[str, GossipPersonality] = {}
         self._pending: List[PendingGossip] = []
         self.current_turn: int = 0
-        self.hearing_radius: float = 1.6
-        self.max_pending_age: int = 12  # 超过此 turn 数的待投递消息自动过期遗忘
+        # 传播半径与待投递消息过期轮数改为读取 config.yaml 的 gossip 段，
+        # 未配置时使用与旧版本一致的内置默认值。
+        gossip_cfg = get_gossip_settings()
+        self.hearing_radius: float = float(gossip_cfg.get("hearing_radius", 1.6))
+        self.max_pending_age: int = int(gossip_cfg.get("max_pending_age", 12))  # 超过此 turn 数的待投递消息自动过期遗忘
 
     def register_agent(self, agent_id: str, connected_ids: List[str]):
         """注册 Agent 及其社交网络连接"""
