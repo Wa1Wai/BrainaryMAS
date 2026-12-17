@@ -11,6 +11,10 @@ Usage:
   python main.py --monitor     仅启动CLI调试面板（连接已运行的服务器）
   python main.py --test        启动CLI交互式测试运行器
   python main.py --test --all  非交互式运行全部测试
+  python main.py --probes      运行确定性记忆探针评估（不调用 LLM）
+  python main.py --experiment  运行端到端记忆对照实验（Baseline vs Brainary）
+  python main.py --experiment3 生成实验三运行日志（多智能体编排）
+  python main.py --visualize   可视化最近一次对照实验结果
 """
 import sys
 import os
@@ -47,6 +51,31 @@ def main():
     if "--test" in sys.argv:
         from brainary_mas.cli.test_runner import main as test_main
         test_main()
+        return
+
+    # ── 评估与实验入口 ────────────────────────────────────────────────
+    # 早期版本缺少这些参数，run_all_tests.py 却调用了 --experiment / --experiment3，
+    # 调用会落到交互模式并卡住。
+    if "--probes" in sys.argv:
+        from experiments.eval_memory_probes import main as probes_main
+        probes_main()
+        return
+
+    if "--experiment" in sys.argv:
+        from experiments.run_comparison import run_experiment
+        run_experiment()
+        return
+
+    if "--experiment3" in sys.argv:
+        from experiments.experiment3_core import run_experiment3
+        run_experiment3()
+        return
+
+    if "--visualize" in sys.argv:
+        from experiments.visualize_results import generate_chart_image, load_results, print_text_chart
+        results = load_results()
+        print_text_chart(results)
+        generate_chart_image(results)
         return
 
     # ── 仅调试面板模式（连接已运行的服务器） ──────────────────────────

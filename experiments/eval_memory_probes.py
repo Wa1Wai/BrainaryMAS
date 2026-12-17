@@ -295,7 +295,9 @@ def _print(report: Dict[str, Any]) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description="三层记忆确定性探针评估")
     parser.add_argument("--json-only", action="store_true", help="只写 JSON，不打印报告")
-    args = parser.parse_args()
+    # 使用 parse_known_args：既支持 `python -m experiments.eval_memory_probes`，
+    # 也支持从 main.py --probes 转发调用（此时 sys.argv 里带有 --probes）。
+    args, _ = parser.parse_known_args()
 
     report = run_evaluation()
     OUTPUT_PATH.parent.mkdir(parents=True, exist_ok=True)

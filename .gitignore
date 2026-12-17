@@ -10,6 +10,9 @@ venv/
 .brainary_store/
 experiments/output/
 
+# 可复现的运行日志（每次运行时间戳不同，不入库；用 main.py --experiment3 重新生成）
+docs/experiment_03_run_log.md
+
 # 环境与密钥
 .env
 
@@ -21,6 +24,7 @@ node_modules/
 package.json
 package-lock.json
 .trae-html-share-packages/
+.e_sandbox/
 
 # 编辑器
 .vscode/

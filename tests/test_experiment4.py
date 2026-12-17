@@ -40,7 +40,7 @@ def separator(title):
 
 # ── 案例 1：正常场景 —— 完整任务链协作 ───────────────────
 
-def test_case1_normal_quest():
+def case1_normal_quest():
     """
     正常场景：驱动多个Agent配合完成"修复铁匠的炉钳"复合任务。
     期望行为：
@@ -115,7 +115,7 @@ def test_case1_normal_quest():
 
 # ── 案例 2：边界场景 —— 跨职责越界提问 ───────────────────
 
-def test_case2_boundary_handoff():
+def case2_boundary_handoff():
     """
     边界场景：向错误NPC提问非其职责问题。
     期望行为：NPC应识别越界并自然转引到正确的Agent。
@@ -181,7 +181,7 @@ def test_case2_boundary_handoff():
 
 # ── 案例 3：异常场景 —— 空输入 / 模糊输入 / 对抗输入 ────
 
-def test_case3_abnormal_inputs():
+def case3_abnormal_inputs():
     """
     异常场景：空输入、模糊输入、对抗输入。
     期望行为：系统不崩溃，返回友好提示或合理默认。
@@ -254,7 +254,7 @@ def test_case3_abnormal_inputs():
 
 # ── 优化前后对比实验 ──────────────────────────────────────
 
-def test_optimization_comparison():
+def optimization_comparison():
     """
     优化对比：修复前（question意图错误转引长老）vs 修复后（dining意图正确识别）。
     """
@@ -304,6 +304,27 @@ def test_optimization_comparison():
     }
 
 
+# ── pytest 入口 ──────────────────────────────────────────────────────────────
+# 上面四个函数需要返回观测结果（供 __main__ 生成报告），而 pytest 要求 test_ 函数
+# 返回 None，否则会抛 PytestReturnNotNoneWarning。这里用薄包装保持两边都能用，
+# 同时让 pytest 的收集数量与断言行为保持不变。
+
+def test_case1_normal_quest():
+    assert case1_normal_quest() is not None
+
+
+def test_case2_boundary_handoff():
+    assert case2_boundary_handoff() is not None
+
+
+def test_case3_abnormal_inputs():
+    assert case3_abnormal_inputs() is not None
+
+
+def test_optimization_comparison():
+    assert optimization_comparison() is not None
+
+
 # ── 主函数 ──────────────────────────────────────────────
 
 if __name__ == "__main__":
@@ -313,12 +334,12 @@ if __name__ == "__main__":
     all_observations = {}
 
     # 三组测试案例
-    all_observations["案例1_正常场景"] = test_case1_normal_quest()
-    all_observations["案例2_边界场景"] = test_case2_boundary_handoff()
-    all_observations["案例3_异常场景"] = test_case3_abnormal_inputs()
+    all_observations["案例1_正常场景"] = case1_normal_quest()
+    all_observations["案例2_边界场景"] = case2_boundary_handoff()
+    all_observations["案例3_异常场景"] = case3_abnormal_inputs()
 
     # 优化前后对比
-    all_observations["优化对比"] = test_optimization_comparison()
+    all_observations["优化对比"] = optimization_comparison()
 
     # 汇总
     separator("观测汇总")

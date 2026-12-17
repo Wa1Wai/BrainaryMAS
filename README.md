@@ -80,6 +80,7 @@ flowchart TB
 - 零依赖 HTTP API 服务（`ThreadingHTTPServer` 并发处理，根路径自带 HTML 接口文档）
 - 分层测试：68 个 pytest 用例 + 186 个脚本式检查项（API 114 / 一键流程 72），CI 自动运行
 - 确定性记忆探针评估（跨会话召回、记忆隔离、持久化、检索延迟），不依赖 LLM 即可复现
+- 端到端记忆对照实验（唯一变量为是否启用三层记忆），带 matplotlib 可视化
 - 存档系统：多槽位保存/加载，跨会话记忆持久化
 - 开发者工具：CLI 调试面板、BrainarySDK（27 方法）、YAML 热重载
 
@@ -160,12 +161,32 @@ python run_all_tests.py --quick
 
 此外修复了两处工程问题：打工与购买分支提前 return 导致这类对话不写入三层记忆（NPC 被问"我刚才说了什么"时答不上来）；`run_all_tests.py` 调用了 `main.py` 中并不存在的 `--experiment` / `--experiment3` 参数。
 
+## 端到端记忆对照实验
+
+`experiments/run_comparison.py` 衡量"记忆在完整对话链路上是否起作用"。唯一变量是**是否启用三层记忆**（`GameScenario.switch_mode`），每个探针使用独立的临时记忆目录，避免探针之间互相污染：
+
+| 指标 | Baseline（无记忆） | Brainary（三层记忆） |
+|---|---|---|
+| 跨会话事实召回 | 0.0（0/6） | **0.833（5/6）** |
+| 情景记忆条数 | 0 | 6 |
+| 平均响应延迟 | 约 0.04 ms | 约 3.0 ms |
+
+```bash
+python main.py --experiment    # 确定性模式，可复现
+python main.py --experiment --llm  # 用 Ollama 生成回复
+python main.py --visualize     # 文字对比 + PNG 图表
+```
+
+唯一未命中的探针是长老马库斯：他对"在哪里"这类提问优先走确定性地点知识层，记忆回忆被遮蔽。
+
+> 这项实验早期版本的三个指标都不可靠（中文按空格分词的"回应多样性"恒接近 1.0、"个性化"是固定关键词命中率、Baseline 还被 `set_fixed_dialogue` 额外削弱），已整体重写。
+
 ## 已知限制
 
 - **检索是字符 n-gram 匹配，不是向量检索**，无法处理同义表达（见探针未命中项）。
-- **`experiments/run_comparison.py` 的 AB 指标不可靠**：中文按空格分词的"回应多样性"几乎恒为 1.0，"个性化"只是固定关键词命中率，Baseline 还用 `set_fixed_dialogue` 人为削弱。评估记忆能力请以探针为准。
-- **`brainary_mas/api_server.py` 约 2150 行**，同时包含路由、业务调用与内嵌 HTML/CSS/JS，尚未拆分。
-- **长回复可能被截断**：`max_tokens=128`，开放式提问偶尔在句末断开。
+- **记忆回忆可能被确定性回复遮蔽**：当玩家提问命中价格、地点、任务等确定性分支时，NPC 不会复述记忆（见对照实验的未命中项）。
+- **`api_server.py` 已从约 2150 行拆到 424 行**（HTML 模板外置到 `brainary_mas/web/templates/`），但路由与业务调用仍在同一文件，尚未按资源拆成独立模块。
+- **`config.yaml` 只有部分段落生效**：`model` 与 `gossip.hearing_radius` / `gossip.max_pending_age` 已接入；`npcs`、`village`、`prices`、`social_affinities` 及 gossip 的其余键仍由代码内置，改配置不生效（详见 `brainary_mas/config/settings.py`）。
 - **业务锁只保证写入正确性**，不是并发性能优化；未做压测。
 
 ## 项目结构
@@ -176,13 +197,14 @@ brainary_mas/
 ├── memory/          # 三层记忆系统（working / episodic / semantic）
 ├── demo/            # 游戏场景、任务系统、CLI 交互
 ├── utils/           # LLM 客户端、游戏日志
-├── config/          # 提示工程 YAML、RAG 配置、情绪常量
+├── config/          # 提示工程 YAML、RAG 配置、情绪常量、config.yaml 加载
 ├── cli/             # 调试面板、测试运行器
 ├── sdk/             # BrainarySDK（27 方法）
 ├── data/            # 世界事实数据（world_facts.json）
-└── api_server.py    # 零依赖 HTTP API
+├── web/templates/   # 前端页面与调试面板的 HTML 模板
+└── api_server.py    # 零依赖 HTTP API（路由与业务调用）
 tests/               # 测试套件（pytest 用例 + 脚本式检查项）
-experiments/         # 记忆探针评估、AB 对比实验与可视化
+experiments/         # 记忆探针评估、端到端对照实验与可视化
 docs/                # 设计文档（系统设计、Supervisor 设计、开发日志）
 requirements.txt     # 运行时依赖
 requirements-dev.txt # 测试与可视化依赖
@@ -193,20 +215,25 @@ requirements-dev.txt # 测试与可视化依赖
 
 ## 配置
 
-编辑 [`config.yaml`](config.yaml) 调整模型、NPC 角色、Gossip 参数等：
+编辑 [`config.yaml`](config.yaml) 调整模型与 Gossip 参数：
 
 ```yaml
 model:
   provider: ollama
   name: qwen2.5:7b
+  base_url: http://localhost:11434
+  timeout: 60
+  max_tokens: 256        # 单次回复上限，128 时偶尔在句末截断
   temperature: 0.35
+  top_p: 0.85
 gossip:
-  hearing_radius: 1.6
-  personality_spread_chances:
-    gossipy: 0.8
-    normal: 0.3
-    cautious: 0.1
+  hearing_radius: 1.6    # 真实传播模式的听觉半径
+  max_pending_age: 12    # 待投递消息超过此轮数后过期遗忘
 ```
+
+**已生效**：`model` 全部键、`gossip.hearing_radius`、`gossip.max_pending_age`（由 `brainary_mas/config/settings.py` 加载，文件缺失或写坏时回退到内置默认值）。
+
+**尚未生效**：`npcs`、`village`、`prices`、`social_affinities`，以及 `gossip.personality_spread_chances` / `location_multipliers` / `importance_delays`——这些仍由 `brainary_mas/demo/scenario.py` 与 Gossip 协议内部逻辑决定，改配置不会影响行为。
 
 提示词模板、Few-shot 示例与 RAG 配置位于 `brainary_mas/config/`，支持热重载。
 
