@@ -4,10 +4,10 @@
 
 基于脑启发三层记忆架构的多智能体 NPC 对话系统：每个 NPC 拥有独立的工作记忆、情景记忆与语义记忆，通过 Supervisor 调度与 Gossip 通信协作，实现角色独立、信息隔离、上下文感知的游戏 NPC 对话。
 
+![CI](https://github.com/Wa1Wai/BrainaryMAS/actions/workflows/ci.yml/badge.svg)
 ![Python](https://img.shields.io/badge/Python-3.10+-blue?logo=python&logoColor=white)
-![Dependencies](https://img.shields.io/badge/dependencies-pyyaml%20only-success)
+![Dependencies](https://img.shields.io/badge/runtime%20deps-PyYAML-success)
 ![LLM](https://img.shields.io/badge/LLM-Qwen2.5%20%2F%20Ollama-8A7E4F?logo=huggingface&logoColor=white)
-![Tests](https://img.shields.io/badge/tests-200%2B%20passed-brightgreen)
 ![License](https://img.shields.io/badge/license-MIT-lightgrey)
 
 ---
@@ -73,12 +73,13 @@ flowchart TB
 - 关键词优先匹配：避免泛化 intent 遮蔽精确关键词
 - 确定性知识层：房价、菜单、装备价格从 `world_facts.json` 检索，不依赖 LLM 的事实记忆
 - LLM 增强：Ollama `qwen2.5:7b` 生成自然对话，带响应缓存与坏回复过滤
+- 成本控制：问候、价格、任务、商店等意图走确定性策略，不调用 LLM；只有开放式提问才真正推理（本机 qwen2.5:7b 实测单次 2–6 秒）
 
 ### 工程交付
 
 - 零依赖 HTTP API 服务（`ThreadingHTTPServer` 并发处理，根路径自带 HTML 接口文档）
-- 200+ 测试用例：pytest 单元测试 + 自定义框架集成测试，一键运行
-- AB 对比实验（Baseline vs Brainary），matplotlib 可视化
+- 分层测试：68 个 pytest 用例 + 186 个脚本式检查项（API 114 / 一键流程 72），CI 自动运行
+- 确定性记忆探针评估（跨会话召回、记忆隔离、持久化、检索延迟），不依赖 LLM 即可复现
 - 存档系统：多槽位保存/加载，跨会话记忆持久化
 - 开发者工具：CLI 调试面板、BrainarySDK（27 方法）、YAML 热重载
 
@@ -88,8 +89,11 @@ flowchart TB
 # 1. 前置条件：Python 3.10+，启动 Ollama 并拉取模型
 ollama pull qwen2.5:7b
 
-# 2. 安装依赖（仅 pyyaml）
-pip install pyyaml
+# 2. 安装依赖（运行时只有 PyYAML，其余均为标准库）
+pip install -r requirements.txt
+
+# 开发/测试依赖（pytest、matplotlib）
+pip install -r requirements-dev.txt
 
 # 3. 运行
 python main.py            # 交互模式（继续上次存档）
@@ -107,21 +111,62 @@ python main.py --api --debug
 python main.py --monitor
 ```
 
+> 不启动 Ollama 也能运行：系统会检测模型可用性，不可用时自动退回模板对话，测试与探针评估均不依赖 LLM。
+
 ## 测试
 
+测试按对象分层统计，各层口径不同，**不相加后统称为"测试数"**：
+
+| 层级 | 对象 | 命令 | 当前结果 |
+|---|---|---|---|
+| pytest 用例 | `tests/test_*.py` 中被 pytest 收集的 test_ 函数 | `python -m pytest -q` | 68 / 68 通过 |
+| 脚本式检查项 · API | 自定义框架的断言（不是 pytest 用例） | `python tests/test_api_server.py` | 114 / 114 通过 |
+| 脚本式检查项 · 一键流程 | 同上 | `python tests/test_one_click.py` | 72 / 72 通过 |
+| 入口检查 | 演示入口能否正常退出 | `python main.py --auto` | 通过 |
+| 记忆探针评估 | 确定性指标，不调用 LLM | `python -m experiments.eval_memory_probes` | 见下节 |
+
 ```bash
-# 一键运行全部 200+ 测试（单元 + 集成 + API）
-python main.py --test --all
+# 一键分层报告（推荐）
+python run_all_tests.py
 
-# 或直接使用 pytest（单元测试部分）
-pytest
-
-# 脚本式测试单独运行
-python tests/test_api_server.py
-python tests/test_one_click.py
+# 只跑 pytest 与探针评估
+python run_all_tests.py --quick
 ```
 
-测试覆盖：记忆层读写正确性、Supervisor 调度逻辑、Gossip 传播条件、任务线状态机、API 合同与异常处理、LLM 集成冒烟。
+测试覆盖：记忆层读写与检索、Supervisor 调度、Gossip 传播条件、任务线状态机、API 合同与异常处理、LLM 集成冒烟（模型不可用时自动跳过）。
+
+## 记忆探针评估
+
+`experiments/eval_memory_probes.py` 用 8 条事实探针 + 10 条干扰会话，量化"记忆是否真的工作"，全程不调用 LLM，结果可复现：
+
+| 指标 | 结果 | 说明 |
+|---|---|---|
+| 跨会话事实召回 recall@3 | **0.875**（7/8） | 先在会话 A 告知事实，结束会话后用自然语言提问 |
+| 修复前算法 recall@3 | 0.125（1/8） | 同一批数据上的对照，见下方修复记录 |
+| 无记忆对照 | 0.0（0/8） | 全新 MemorySystem |
+| 记忆隔离率 | 1.0 | 只告诉 NPC A 的事实不出现在 NPC B 的任何记忆中 |
+| 重启后 recall@3 | 0.875 | 重新构造 MemorySystem，验证 JSONL 持久化 |
+| 平均检索延迟 | 约 0.06 ms | 18 条 episode 规模 |
+
+唯一未命中的探针是同义表达：事实是"我每次来都点一份炖肉"，提问是"我平时喜欢吃什么"——检索基于字符 n-gram，不具备同义词泛化能力。
+
+### 修复记录（探针驱动）
+
+探针在开发中暴露了三个真实缺陷，均已修复并有对照数据：
+
+1. **长期记忆被过早剪枝**（影响最大）。`activation_decay_rate=0.5` + `prune_threshold=0.05` 的组合使保留窗口只有约 5 个 episode，每泛化一次就清空更早的记忆——写入 18 条会话后只剩 7 条。现改为 `0.05 / 0.005`（窗口约 90 个 episode），并为 `prune()` 增加 `keep_recent` 保护最近 20 条。
+2. **情景记忆的中文检索失效**。`query.split()` 把中文整句当成一个词项，几乎不会命中，检索退化为纯激活度排序。现与语义层统一为"英文数字按词 + 中文去停用字的单字与双字 gram"。
+3. **打分把相关性与激活度线性相加**（`0.6*activation + 0.4*match`），新写入的无关记录凭更高激活度就能压过更早但相关的记录。现改为分层打分：命中的记录恒排在未命中之前，层内按 `match + 0.25*activation` 排序。
+
+此外修复了两处工程问题：打工与购买分支提前 return 导致这类对话不写入三层记忆（NPC 被问"我刚才说了什么"时答不上来）；`run_all_tests.py` 调用了 `main.py` 中并不存在的 `--experiment` / `--experiment3` 参数。
+
+## 已知限制
+
+- **检索是字符 n-gram 匹配，不是向量检索**，无法处理同义表达（见探针未命中项）。
+- **`experiments/run_comparison.py` 的 AB 指标不可靠**：中文按空格分词的"回应多样性"几乎恒为 1.0，"个性化"只是固定关键词命中率，Baseline 还用 `set_fixed_dialogue` 人为削弱。评估记忆能力请以探针为准。
+- **`brainary_mas/api_server.py` 约 2150 行**，同时包含路由、业务调用与内嵌 HTML/CSS/JS，尚未拆分。
+- **长回复可能被截断**：`max_tokens=128`，开放式提问偶尔在句末断开。
+- **业务锁只保证写入正确性**，不是并发性能优化；未做压测。
 
 ## 项目结构
 
@@ -136,9 +181,12 @@ brainary_mas/
 ├── sdk/             # BrainarySDK（27 方法）
 ├── data/            # 世界事实数据（world_facts.json）
 └── api_server.py    # 零依赖 HTTP API
-tests/               # 测试套件（pytest + 脚本式）
-experiments/         # AB 对比实验与可视化
+tests/               # 测试套件（pytest 用例 + 脚本式检查项）
+experiments/         # 记忆探针评估、AB 对比实验与可视化
 docs/                # 设计文档（系统设计、Supervisor 设计、开发日志）
+requirements.txt     # 运行时依赖
+requirements-dev.txt # 测试与可视化依赖
+.github/workflows/   # CI（pytest + 探针评估，Python 3.10 / 3.12）
 ```
 
 设计文档见 [`docs/system_design.md`](docs/system_design.md)、[`docs/supervisor_design.md`](docs/supervisor_design.md)，开发过程迭代记录见 [`docs/development_log.md`](docs/development_log.md)。

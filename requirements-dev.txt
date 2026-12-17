@@ -1,0 +1,8 @@
+-r requirements.txt
+
+# 测试
+pytest>=8.0
+
+# 仅 experiments/visualize_results.py 绘图需要（AB 实验结果可视化）
+matplotlib>=3.7
+numpy>=1.24
