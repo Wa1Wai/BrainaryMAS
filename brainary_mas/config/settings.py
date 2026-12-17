@@ -33,6 +33,12 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
         "max_tokens": 256,
         "temperature": 0.35,
         "top_p": 0.85,
+        # 语义检索用的 embedding 模型。对话模型（如 qwen2.5:7b）不支持 embedding，
+        # 必须单独拉取向量模型；未安装时自动回退到字符 n-gram 检索。
+        "embedding_name": "bge-m3",
+        "embedding_timeout": 30,
+        # 余弦相似度达到该阈值才算语义命中（仅在 n-gram 完全未命中时启用）
+        "semantic_threshold": 0.6,
     },
     "gossip": {
         "hearing_radius": 1.6,

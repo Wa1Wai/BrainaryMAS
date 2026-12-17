@@ -10,6 +10,13 @@ model:
   max_tokens: 256
   temperature: 0.35
   top_p: 0.85
+  # 语义检索用的 embedding 模型（情景记忆同义表达召回）。
+  # 对话模型 qwen2.5:7b 不支持 embedding，需单独拉取：ollama pull bge-m3
+  # 未安装时自动回退到字符 n-gram 检索，不影响任何现有行为。
+  embedding_name: bge-m3
+  embedding_timeout: 30
+  # 余弦相似度达到该阈值才算语义命中（仅在 n-gram 完全未命中时启用）
+  semantic_threshold: 0.6
 # 说明：仅 model 与 gossip 段被代码读取（见 brainary_mas/config/settings.py）。
 # npcs / village / prices / social_affinities 仍由 scenario.py 硬编码，改这里不生效。
 village:
