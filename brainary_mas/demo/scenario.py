@@ -583,6 +583,7 @@ class GameScenario:
         # ── 打工赚钱检测（在任务之前，避免关键词冲突） ──
         earn_result = self._try_earn_gold(target, player_input)
         if earn_result:
+            self._remember_turn(target, player_input, earn_result["reply"])
             self._record_chat(target.npc_id, player_input, earn_result["reply"],
                               earn_result.get("notice", ""), [])
             game_logger.log_dialogue(target.npc_id, player_input, earn_result["reply"],
@@ -619,6 +620,7 @@ class GameScenario:
                         # 更新金币和背包（任务奖励可能改变了状态）
                         purchase_result["gold"] = self.player_gold
                         purchase_result["inventory"] = dict(self.player_inventory)
+                self._remember_turn(target, player_input, purchase_result["reply"])
                 self._record_chat(target.npc_id, player_input, purchase_result["reply"],
                                   purchase_result.get("notice", ""), [])
                 game_logger.log_dialogue(target.npc_id, player_input, purchase_result["reply"],
@@ -749,6 +751,41 @@ class GameScenario:
             "gold": self.player_gold,
             "inventory": dict(self.player_inventory),
         }
+
+    def _remember_turn(self, target, player_input: str, reply: str) -> None:
+        """把一条已生成回复的对话写入 NPC 记忆。
+
+        打工与购买分支在 talk_to 中提前 return，跳过了 episode 生命周期管理和
+        manager.player_interact，结果玩家说过的话不进入三层记忆——NPC 随后被问
+        "我刚才说了什么"时答不上来。这里复用同一套写入路径，并用
+        response_override 固定已生成的回复，避免重复调用 LLM。
+        """
+        if self.current_mode != "brainary":
+            return
+
+        # 切换 NPC 时结束上一个 NPC 的 episode
+        if self._last_talk_npc_id and self._last_talk_npc_id != target.npc_id:
+            prev_agent = self.manager.get_agent(self._last_talk_npc_id)
+            if prev_agent and prev_agent.memory._episode_id:
+                prev_agent.memory.end_episode(success=True)
+        self._last_talk_npc_id = target.npc_id
+
+        # episode 超时自动收尾
+        if target.memory._episode_id and target.memory._episode_start_time:
+            if time.time() - target.memory._episode_start_time > self.EPISODE_TIMEOUT:
+                target.memory.end_episode(success=True)
+
+        if not target.memory._episode_id:
+            target.memory.begin_episode(
+                task_instruction=f"与{target.name}对话",
+                scene="village_conversation",
+            )
+
+        self.manager.player_interact(
+            target.npc_id, player_input,
+            use_brainary=True,
+            response_override=reply,
+        )
 
     def _apply_quest_rewards(self, quest_turn) -> None:
         """应用任务推进带来的货币与背包变动。"""
