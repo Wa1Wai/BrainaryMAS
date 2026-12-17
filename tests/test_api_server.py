@@ -334,13 +334,16 @@ def test_status_endpoint(suite):
 
 def test_quest_endpoint(suite):
     """测试 /api/quest 任务状态"""
+    # 先新建游戏，避免读到上一次运行遗留的任务进度
+    api_post("/api/newgame", {})
+
     data = api_get("/api/quest")
     suite.assert_in("任务状态 - 含 hint 字段", "hint", data)
     suite.assert_in("任务状态 - 含 status 字段", "status", data)
 
-    # 初始状态应显示 0/4
+    # 任务线共 3 步（ask_blacksmith → buy_supplies → return_supplies），初始应显示 0/3
     status = data.get("status", "")
-    suite.assert_in("任务状态 - 初始 0/4", "0/4", status)
+    suite.assert_in("任务状态 - 初始 0/3", "0/3", status)
 
     # hint 应非空
     suite.assert_true("任务状态 - hint 非空", bool(data.get("hint", "")))
@@ -418,45 +421,47 @@ def _try_post(path, body=None, timeout=10):
 #  测试模块 3: 通过 API 测试完整任务流程
 # ════════════════════════════════════════════════════════════
 def test_quest_flow_via_api(suite):
-    """通过 API 测试完整任务流程：长老 -> 铁匠 -> 商人 -> 铁匠"""
+    """通过 API 测试完整任务流程：长老引路 -> 铁匠 -> 商人 -> 铁匠
+
+    任务线为 3 步，长老马库斯只引路、不占用任务步骤。
+    """
 
     # 先新建游戏确保干净状态
     api_post("/api/newgame", {})
 
     # 初始任务状态
     quest_data = api_get("/api/quest")
-    suite.assert_in("任务流程 - 初始 0/4", "0/4", quest_data.get("status", ""))
+    suite.assert_in("任务流程 - 初始 0/3", "0/3", quest_data.get("status", ""))
 
-    # 步骤 1: 找马库斯长老领取委托
+    # 引路: 找马库斯长老（不推进任务）
     r1 = api_post("/api/talk", {"npc": "marcus", "message": "有什么任务"})
-    suite.assert_in("任务步骤1 - 回复提及铁手", "铁手", r1.get("reply", ""))
-    suite.assert_in("任务步骤1 - 通知含铁手", "铁手", r1.get("notice", ""))
+    suite.assert_in("任务引路 - 回复提及铁手", "铁手", r1.get("reply", ""))
+    suite.assert_in("任务引路 - 通知含铁手", "铁手", r1.get("notice", ""))
 
     quest1 = api_get("/api/quest")
-    suite.assert_in("任务步骤1 - 进度推进到 1/4", "1/4", quest1.get("status", ""))
+    suite.assert_in("任务引路 - 进度仍为 0/3", "0/3", quest1.get("status", ""))
 
-    # 步骤 2: 找铁手确认需求
+    # 步骤 1: 找铁手确认需求
     r2 = api_post("/api/talk", {"npc": "iron_hand", "message": "我来帮你修复工具"})
-    suite.assert_in("任务步骤2 - 回复提及老赵", "老赵", r2.get("reply", ""))
-    suite.assert_in("任务步骤2 - 回复提及绳索", "绳索", r2.get("reply", ""))
+    suite.assert_in("任务步骤1 - 回复提及老赵", "老赵", r2.get("reply", ""))
+    suite.assert_in("任务步骤1 - 回复提及绳索", "绳索", r2.get("reply", ""))
 
     quest2 = api_get("/api/quest")
-    suite.assert_in("任务步骤2 - 进度推进到 2/4", "2/4", quest2.get("status", ""))
+    suite.assert_in("任务步骤1 - 进度推进到 1/3", "1/3", quest2.get("status", ""))
 
-    # 步骤 3: 找老赵购买补给
-    r3 = api_post("/api/talk", {"npc": "zhao", "message": "我要买绳索和松油"})
-    suite.assert_in("任务步骤3 - 回复提及铁手", "铁手", r3.get("reply", ""))
+    # 步骤 2: 找老赵购买补给
+    api_post("/api/talk", {"npc": "zhao", "message": "我要买绳索和松油"})
 
     quest3 = api_get("/api/quest")
-    suite.assert_in("任务步骤3 - 进度推进到 3/4", "3/4", quest3.get("status", ""))
+    suite.assert_in("任务步骤2 - 进度推进到 2/3", "2/3", quest3.get("status", ""))
 
-    # 步骤 4: 回去找铁手交付材料
+    # 步骤 3: 回去找铁手交付材料
     r4 = api_post("/api/talk", {"npc": "iron_hand", "message": "我带来了绳索和松油"})
-    suite.assert_in("任务步骤4 - 回复含完成确认", "修好", r4.get("reply", ""))
+    suite.assert_in("任务步骤3 - 回复含完成确认", "修好", r4.get("reply", ""))
 
     quest4 = api_get("/api/quest")
-    suite.assert_in("任务步骤4 - 进度推进到 4/4", "4/4", quest4.get("status", ""))
-    suite.assert_in("任务步骤4 - 显示已完成", "已完成", quest4.get("status", ""))
+    suite.assert_in("任务步骤3 - 进度推进到 3/3", "3/3", quest4.get("status", ""))
+    suite.assert_in("任务步骤3 - 显示已完成", "已完成", quest4.get("status", ""))
 
 
 # ════════════════════════════════════════════════════════════
@@ -520,9 +525,9 @@ def test_save_load(suite):
     api_post("/api/talk", {"npc": "marcus", "message": "有什么任务"})
     api_post("/api/talk", {"npc": "iron_hand", "message": "我来帮你修复工具"})
 
-    # 获取当前任务进度
+    # 获取当前任务进度（长老引路 + 铁手确认需求 = 1/3）
     quest_before = api_get("/api/quest")
-    suite.assert_in("存档前 - 任务进度 2/4", "2/4", quest_before.get("status", ""))
+    suite.assert_in("存档前 - 任务进度 1/3", "1/3", quest_before.get("status", ""))
 
     # 获取当前历史
     hist_before = api_get("/api/history")
@@ -558,15 +563,15 @@ def test_save_load(suite):
     # 继续对话，改变状态
     api_post("/api/talk", {"npc": "zhao", "message": "我要买绳索和松油"})
     quest_after = api_get("/api/quest")
-    suite.assert_in("存档后继续 - 任务进度 3/4", "3/4", quest_after.get("status", ""))
+    suite.assert_in("存档后继续 - 任务进度 2/3", "2/3", quest_after.get("status", ""))
 
-    # 加载存档（恢复到 2/4 状态）
+    # 加载存档（恢复到 1/3 状态）
     load_result = api_post("/api/load", {"save_id": save_id})
     suite.assert_equal("读档 - 返回 status ok", load_result.get("status"), "ok")
 
     # 验证任务状态已恢复
     quest_loaded = api_get("/api/quest")
-    suite.assert_in("读档后 - 任务恢复到 2/4", "2/4", quest_loaded.get("status", ""))
+    suite.assert_in("读档后 - 任务恢复到 1/3", "1/3", quest_loaded.get("status", ""))
 
     # 验证对话历史已恢复
     hist_loaded = api_get("/api/history")
@@ -591,9 +596,10 @@ def test_save_load(suite):
 # ════════════════════════════════════════════════════════════
 def test_new_game(suite):
     """测试新建游戏功能"""
-    # 先进行一些对话
+    # 先进行一些对话，并推进一次任务（找铁手确认需求）
     api_post("/api/talk", {"npc": "lily", "message": "你好"})
     api_post("/api/talk", {"npc": "marcus", "message": "有什么任务"})
+    api_post("/api/talk", {"npc": "iron_hand", "message": "我来帮你修复工具"})
 
     # 验证有对话历史
     hist_before = api_get("/api/history")
@@ -604,7 +610,7 @@ def test_new_game(suite):
     # 验证任务进度非零
     quest_before = api_get("/api/quest")
     suite.assert_not_in("新建游戏前 - 任务进度非零",
-                        "0/4", quest_before.get("status", ""))
+                        "0/3", quest_before.get("status", ""))
 
     # 新建游戏
     result = api_post("/api/newgame", {})
@@ -618,7 +624,7 @@ def test_new_game(suite):
 
     # 验证任务进度重置
     quest_after = api_get("/api/quest")
-    suite.assert_in("新建游戏后 - 任务重置为 0/4", "0/4", quest_after.get("status", ""))
+    suite.assert_in("新建游戏后 - 任务重置为 0/3", "0/3", quest_after.get("status", ""))
 
     # 验证 NPC 状态重置
     status = api_get("/api/status")
@@ -678,12 +684,15 @@ def test_origin_detection_via_api(suite):
 #  测试模块 9: 转介流程（通过 API）
 # ════════════════════════════════════════════════════════════
 def test_referral_flow_via_api(suite):
-    """通过 API 测试转介流程"""
+    """通过 API 测试转介流程
+
+    长老不在任务线的任何步骤里，转介话术只给出指引，不推进任务进度。
+    """
     api_post("/api/newgame", {})
 
     # 初始任务状态
     quest0 = api_get("/api/quest")
-    suite.assert_in("API转介 - 初始 0/4", "0/4", quest0.get("status", ""))
+    suite.assert_in("API转介 - 初始 0/3", "0/3", quest0.get("status", ""))
 
     # 对马库斯说"铁手让我来的"
     r = api_post("/api/talk", {"npc": "marcus", "message": "铁手让我来的"})
@@ -691,9 +700,9 @@ def test_referral_flow_via_api(suite):
     suite.assert_in("API转介 - 回复含'铁手'", "铁手", reply)
     suite.assert_in("API转介 - 通知含'铁手'", "铁手", r.get("notice", ""))
 
-    # 任务应推进
+    # 长老只引路，不推进任务进度
     quest1 = api_get("/api/quest")
-    suite.assert_in("API转介 - 任务推进到 1/4", "1/4", quest1.get("status", ""))
+    suite.assert_in("API转介 - 进度仍为 0/3", "0/3", quest1.get("status", ""))
 
 
 # ════════════════════════════════════════════════════════════

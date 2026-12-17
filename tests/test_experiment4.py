@@ -204,7 +204,10 @@ def test_case3_abnormal_inputs():
 
         for user_input, desc in abnormal_inputs:
             try:
-                reply = scenario.talk_to("莉莉", user_input)
+                # talk_to 返回 dict（reply / mood / notice / gossip_spread），
+                # 早期实现直接把返回值当字符串切片，遇到 dict 会抛 KeyError。
+                outcome = scenario.talk_to("莉莉", user_input)
+                reply = outcome.get("reply", "") if isinstance(outcome, dict) else str(outcome)
                 crashed = False
                 error_msg = ""
             except Exception as e:

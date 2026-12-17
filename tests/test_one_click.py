@@ -317,41 +317,43 @@ def test_mood_updates(suite):
 #  测试模块 6: 任务推进（完整流程）
 # ════════════════════════════════════════════════════════════
 def test_quest_progression(suite):
-    """测试完整任务流程：长老 -> 铁匠 -> 商人 -> 铁匠"""
+    """测试完整任务流程：长老引路 -> 铁匠 -> 商人 -> 铁匠
+
+    任务线为 3 步（ask_blacksmith → buy_supplies → return_supplies）。
+    长老马库斯只负责引路，不占用任务步骤，因此找他不会推进进度。
+    """
     scenario = create_scenario()
     quest = scenario.quest
 
     # 初始状态
-    suite.assert_equal("任务 - 初始进度 0/4", quest.main.current_index, 0)
+    suite.assert_equal("任务 - 初始进度 0/3", quest.main.current_index, 0)
     suite.assert_true("任务 - 初始未完成", not quest.main.completed)
 
-    # 步骤 1: 找马库斯长老领取委托
+    # 引路: 找马库斯长老 —— 不推进任务，但通知应指向铁手
     r = scenario.talk_to("马库斯", "有什么任务")
-    suite.assert_equal("任务步骤1 - 进度推进到 1", quest.main.current_index, 1)
-    suite.assert_in("任务步骤1 - 回复提及铁手", "铁手", r.get("reply", ""))
-    suite.assert_in("任务步骤1 - 通知含任务提示", "铁手", r.get("notice", ""))
+    suite.assert_equal("任务引路 - 进度仍为 0", quest.main.current_index, 0)
+    suite.assert_in("任务引路 - 通知指向铁手", "铁手", r.get("notice", ""))
 
-    # 步骤 2: 找铁手确认需求
+    # 步骤 1: 找铁手确认需求
     r = scenario.talk_to("铁手", "我来帮你修复工具")
-    suite.assert_equal("任务步骤2 - 进度推进到 2", quest.main.current_index, 2)
-    suite.assert_in("任务步骤2 - 回复提及老赵", "老赵", r.get("reply", ""))
-    suite.assert_in("任务步骤2 - 回复提及材料", "绳索", r.get("reply", ""))
+    suite.assert_equal("任务步骤1 - 进度推进到 1", quest.main.current_index, 1)
+    suite.assert_in("任务步骤1 - 回复提及老赵", "老赵", r.get("reply", ""))
+    suite.assert_in("任务步骤1 - 回复提及材料", "绳索", r.get("reply", ""))
 
-    # 步骤 3: 找老赵购买补给
+    # 步骤 2: 找老赵购买补给
     r = scenario.talk_to("老赵", "我要买绳索和松油")
-    suite.assert_equal("任务步骤3 - 进度推进到 3", quest.main.current_index, 3)
-    suite.assert_in("任务步骤3 - 回复提及铁手", "铁手", r.get("reply", ""))
+    suite.assert_equal("任务步骤2 - 进度推进到 2", quest.main.current_index, 2)
 
-    # 步骤 4: 回去找铁手交付材料
+    # 步骤 3: 回去找铁手交付材料
     r = scenario.talk_to("铁手", "我带来了绳索和松油")
-    suite.assert_equal("任务步骤4 - 进度推进到 4", quest.main.current_index, 4)
-    suite.assert_true("任务步骤4 - 任务完成", quest.main.completed)
-    suite.assert_in("任务步骤4 - 回复含完成确认", "修好", r.get("reply", ""))
+    suite.assert_equal("任务步骤3 - 进度推进到 3", quest.main.current_index, 3)
+    suite.assert_true("任务步骤3 - 任务完成", quest.main.completed)
+    suite.assert_in("任务步骤3 - 回复含完成确认", "修好", r.get("reply", ""))
 
     # 验证任务状态文本
     status = quest.status_line()
     suite.assert_in("任务状态 - 显示已完成", "已完成", status)
-    suite.assert_in("任务状态 - 显示 4/4", "4/4", status)
+    suite.assert_in("任务状态 - 显示 3/3", "3/3", status)
 
 
 # ════════════════════════════════════════════════════════════
@@ -361,16 +363,15 @@ def test_gossip_propagation(suite):
     """测试 NPC 之间的八卦信息传播"""
     scenario = create_scenario()
 
-    # 推进任务步骤 1（在马库斯处），触发任务相关 gossip
-    r = scenario.talk_to("马库斯", "有什么任务")
+    # 任务步骤 1（找铁手确认需求）推进时触发 gossip
+    r = scenario.talk_to("铁手", "我来帮你修复工具")
     gossip_spread = r.get("gossip_spread", [])
     suite.assert_true("八卦 - 任务推进时触发传播", len(gossip_spread) > 0,
                       "gossip_spread 为空")
 
-    # 在抽象模式下，马库斯的连接（莉莉、老赵、铁手）应收到消息
+    # 抽象模式下，铁手的连接（莉莉、老赵）应收到消息；铁手本人是发送者
     suite.assert_in("八卦 - 莉莉收到消息", "莉莉", gossip_spread)
     suite.assert_in("八卦 - 老赵收到消息", "老赵", gossip_spread)
-    suite.assert_in("八卦 - 铁手收到消息", "铁手", gossip_spread)
 
     # 验证接收者的语义记忆已更新
     lily = scenario.manager.get_agent("lily")
@@ -381,8 +382,9 @@ def test_gossip_propagation(suite):
     suite.assert_gt("八卦 - 老赵语义记忆有世界事件",
                     len(zhao.memory.semantic.world_events), 0)
 
-    # 推进任务步骤 2（在铁手处），再次触发 gossip
-    r2 = scenario.talk_to("铁手", "我来帮你修复工具")
+    # 步骤 2（找老赵购买补给）不触发 gossip；步骤 3 交付时再次触发
+    scenario.talk_to("老赵", "我要买绳索和松油")
+    r2 = scenario.talk_to("铁手", "我带来了绳索和松油")
     gossip_spread2 = r2.get("gossip_spread", [])
     suite.assert_true("八卦 - 第二次任务推进触发传播", len(gossip_spread2) > 0,
                       "gossip_spread 为空")
@@ -449,7 +451,11 @@ def test_origin_detection(suite):
 #  测试模块 9: 转介流程
 # ════════════════════════════════════════════════════════════
 def test_referral_flow(suite):
-    """测试转介流程："铁手让我来的"对长老应触发任务"""
+    """测试转介流程："铁手让我来的"对长老应给出任务指引
+
+    长老不在任务线的任何步骤里（3 步均在铁手与老赵之间），因此转介话术
+    不会推进任务进度，但应给出指向铁手的任务提示。
+    """
     scenario = create_scenario()
     quest = scenario.quest
 
@@ -460,8 +466,8 @@ def test_referral_flow(suite):
     r = scenario.talk_to("马库斯", "铁手让我来的")
     reply = r.get("reply", "")
 
-    # 任务应推进
-    suite.assert_equal("转介 - 任务推进到 1", quest.main.current_index, 1)
+    # 长老只引路，不推进任务进度
+    suite.assert_equal("转介 - 长老不推进任务进度", quest.main.current_index, 0)
     suite.assert_in("转介 - 回复含'铁手'", "铁手", reply)
     suite.assert_in("转介 - 通知含任务提示", "铁手", r.get("notice", ""))
 
@@ -470,16 +476,14 @@ def test_referral_flow(suite):
     intent, _ = DialoguePolicy.classify("铁手让我来的", {})
     suite.assert_equal("转介 - 意图分类为 quest", intent, "quest")
 
-    # 测试其他转介表述
-    scenario2 = create_scenario()
-    r2 = scenario2.talk_to("马库斯", "铁手说让我找你")
-    suite.assert_equal("转介 - '铁手说'也触发任务",
-                       scenario2.quest.main.current_index, 1)
-
-    scenario3 = create_scenario()
-    r3 = scenario3.talk_to("马库斯", "铁匠让我来的")
-    suite.assert_equal("转介 - '铁匠让我来的'也触发任务",
-                       scenario3.quest.main.current_index, 1)
+    # 测试其他转介表述：同样给出指引，但不推进进度
+    for phrase in ("铁手说让我找你", "铁匠让我来的"):
+        other = create_scenario()
+        result = other.talk_to("马库斯", phrase)
+        suite.assert_equal(f"转介 - '{phrase}' 不推进进度",
+                           other.quest.main.current_index, 0)
+        suite.assert_in(f"转介 - '{phrase}' 通知指向铁手",
+                        "铁手", result.get("notice", ""))
 
 
 # ════════════════════════════════════════════════════════════
