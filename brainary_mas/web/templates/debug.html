@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>BrainaryMAS Debug Dashboard</title>
+<style>
+:root{--bg:#f5f2ed;--panel:#fff;--card:#faf7f2;--text:#5c5852;--muted:#8a857e;
+--accent:#a07b5c;--accent2:#6b8e8e;--red:#c47b6c;--green:#6b9e7e;--orange:#c4956a;
+--border:#e2ddd4;--mono:"Courier New","Consolas",monospace;--sans:"Segoe UI","Microsoft YaHei",sans-serif}
+*{margin:0;padding:0;box-sizing:border-box}
+body{font-family:var(--sans);background:var(--bg);color:var(--text);padding:20px}
+.header{display:flex;align-items:center;justify-content:space-between;margin-bottom:20px;padding-bottom:16px;border-bottom:2px solid var(--border)}
+.header h1{font-size:22px;font-weight:300;color:var(--accent);letter-spacing:3px}
+.header .links a{color:var(--accent);text-decoration:none;font-size:14px;margin-left:16px}
+.header .links a:hover{text-decoration:underline}
+.layout{display:grid;grid-template-columns:1fr 2fr;gap:16px;max-width:1400px;margin:0 auto}
+.stats-panel{background:var(--panel);border:1px solid var(--border);border-radius:6px;padding:20px}
+.stats-panel h2{font-size:16px;color:var(--accent);margin-bottom:16px;letter-spacing:2px}
+.stat-item{display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--border);font-size:14px}
+.stat-item:last-child{border-bottom:none}
+.stat-item .label{color:var(--muted)}
+.stat-item .value{font-family:var(--mono);font-weight:bold;color:var(--text)}
+.event-type-chart{margin-top:16px}
+.event-bar{display:flex;align-items:center;gap:8px;margin-bottom:6px;font-size:13px}
+.event-bar .name{width:80px;color:var(--muted);font-family:var(--mono)}
+.event-bar .bar{flex:1;height:18px;background:var(--card);border-radius:3px;overflow:hidden;border:1px solid var(--border)}
+.event-bar .fill{height:100%;transition:width .5s}
+.event-bar .count{width:40px;text-align:right;font-family:var(--mono);font-weight:bold}
+.log-panel{background:var(--panel);border:1px solid var(--border);border-radius:6px;padding:20px;display:flex;flex-direction:column;max-height:80vh}
+.log-panel h2{font-size:16px;color:var(--accent);margin-bottom:16px;letter-spacing:2px;display:flex;align-items:center;gap:10px}
+.log-panel h2 .live-dot{width:8px;height:8px;background:var(--green);border-radius:50%;animation:pulse 2s infinite}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.3}}
+.log-list{flex:1;overflow-y:auto;font-family:var(--mono);font-size:13px}
+.log-entry{padding:8px 12px;margin-bottom:4px;border-left:3px solid var(--border);background:var(--card);border-radius:0 4px 4px 0;transition:all .2s}
+.log-entry:hover{background:var(--bg)}
+.log-entry .time{color:var(--muted);font-size:11px}
+.log-entry .type{display:inline-block;padding:1px 8px;font-size:11px;font-weight:bold;border-radius:3px;margin:0 6px}
+.log-entry.dialogue{border-left-color:var(--accent2)}
+.log-entry.dialogue .type{background:rgba(107,142,142,.12);color:var(--accent2)}
+.log-entry.quest{border-left-color:var(--accent)}
+.log-entry.quest .type{background:rgba(160,123,92,.12);color:var(--accent)}
+.log-entry.memory{border-left-color:var(--green)}
+.log-entry.memory .type{background:rgba(107,158,126,.12);color:var(--green)}
+.log-entry.gossip{border-left-color:var(--orange)}
+.log-entry.gossip .type{background:rgba(196,149,106,.12);color:var(--orange)}
+.log-entry.save{border-left-color:#6b8e8e}
+.log-entry.save .type{background:rgba(107,142,142,.12);color:#6b8e8e}
+.log-entry.error{border-left-color:var(--red)}
+.log-entry.error .type{background:rgba(196,123,108,.1);color:var(--red)}
+.log-entry.npc_state{border-left-color:var(--muted)}
+.log-entry.npc_state .type{background:rgba(138,133,126,.12);color:var(--muted)}
+.log-entry .summary{color:var(--text);font-size:13px;margin-top:2px}
+.log-entry .details{color:var(--muted);font-size:12px;margin-top:2px;white-space:pre-wrap;word-break:break-all}
+.filter-bar{display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap}
+.filter-btn{padding:4px 12px;font-size:12px;border:1px solid var(--border);background:var(--card);color:var(--muted);cursor:pointer;border-radius:3px;font-family:var(--mono);transition:all .2s}
+.filter-btn:hover{border-color:var(--accent);color:var(--accent)}
+.filter-btn.active{background:var(--accent);color:#fff;border-color:var(--accent)}
+</style>
+</head>
+<body>
+<div class="header">
+  <h1>Debug Dashboard</h1>
+  <div class="links"><a href="/">&larr; 返回游戏</a><a href="/api/docs">API 文档</a></div>
+</div>
+<div class="layout">
+  <div class="stats-panel">
+    <h2>STATISTICS</h2>
+    <div id="statsContent">Loading...</div>
+    <div class="event-type-chart" id="eventTypeChart"></div>
+  </div>
+  <div class="log-panel">
+    <h2><span class="live-dot"></span> LIVE LOGS</h2>
+    <div class="filter-bar" id="filterBar">
+      <button class="filter-btn active" data-type="">ALL</button>
+      <button class="filter-btn" data-type="dialogue">DIALOGUE</button>
+      <button class="filter-btn" data-type="quest">QUEST</button>
+      <button class="filter-btn" data-type="memory">MEMORY</button>
+      <button class="filter-btn" data-type="gossip">GOSSIP</button>
+      <button class="filter-btn" data-type="save">SAVE</button>
+      <button class="filter-btn" data-type="error">ERROR</button>
+    </div>
+    <div class="log-list" id="logList">Loading...</div>
+  </div>
+</div>
+<script>
+let currentFilter = "";
+async function loadData() {
+  try {
+    const [statsRes, logsRes] = await Promise.all([
+      fetch("/api/debug/stats"), fetch("/api/debug?count=100" + (currentFilter ? "&type=" + currentFilter : ""))
+    ]);
+    const stats = await statsRes.json();
+    const logs = await logsRes.json();
+    renderStats(stats);
+    renderLogs(logs.logs || []);
+  } catch(e) { console.error(e); }
+}
+function renderStats(s) {
+  let html = '<div class="stat-item"><span class="label">Total Events</span><span class="value">' + s.total_events + '</span></div>';
+  html += '<div class="stat-item"><span class="label">Buffered</span><span class="value">' + s.buffered_events + '/' + s.buffer_size + '</span></div>';
+  if (s.latest_timestamp) {
+    html += '<div class="stat-item"><span class="label">Latest Event</span><span class="value">' + s.latest_event_type + '</span></div>';
+  }
+  html += '<div class="stat-item"><span class="label">Last Update</span><span class="value">' + new Date(s.latest_timestamp * 1000).toLocaleTimeString("zh-CN") + '</span></div>';
+  document.getElementById("statsContent").innerHTML = html;
+  const types = s.events_by_type || {};
+  const maxCount = Math.max(...Object.values(types), 1);
+  let chartHtml = "";
+  const colors = {dialogue:"#6b8e8e",quest:"#a07b5c",memory:"#6b9e7e",gossip:"#c4956a",save:"#6b8e8e",error:"#c47b6c",npc_state:"#8a857e"};
+  for (const [type, count] of Object.entries(types).sort((a,b) => b[1]-a[1])) {
+    const pct = (count / maxCount * 100).toFixed(0);
+    chartHtml += '<div class="event-bar"><span class="name">' + type.toUpperCase() + '</span><div class="bar"><div class="fill" style="width:' + pct + '%;background:' + (colors[type]||"#8a857e") + '"></div></div><span class="count">' + count + '</span></div>';
+  }
+  document.getElementById("eventTypeChart").innerHTML = chartHtml || '<div style="color:var(--muted);font-size:13px;padding:8px 0">暂无数据</div>';
+}
+function renderLogs(logs) {
+  if (!logs.length) { document.getElementById("logList").innerHTML = '<div style="color:var(--muted);text-align:center;padding:20px">暂无日志</div>'; return; }
+  document.getElementById("logList").innerHTML = logs.map(l => {
+    const t = new Date(l.timestamp * 1000).toLocaleTimeString("zh-CN");
+    let details = "";
+    if (l.details) { for (const [k,v] of Object.entries(l.details)) { details += k + ": " + v + "\\n"; } }
+    return '<div class="log-entry ' + l.event_type + '"><span class="time">' + t + '</span><span class="type">' + l.event_type.toUpperCase() + '</span><div class="summary">' + escapeHtml(l.summary) + '</div>' + (details ? '<div class="details">' + escapeHtml(details.trim()) + '</div>' : '') + '</div>';
+  }).join("");
+}
+function escapeHtml(s) { if(!s) return ""; return String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;"); }
+document.getElementById("filterBar").addEventListener("click", e => {
+  if (e.target.classList.contains("filter-btn")) {
+    document.querySelectorAll(".filter-btn").forEach(b => b.classList.remove("active"));
+    e.target.classList.add("active");
+    currentFilter = e.target.dataset.type;
+    loadData();
+  }
+});
+loadData();
+setInterval(loadData, 2000);
+</script>
+</body>
+</html>
