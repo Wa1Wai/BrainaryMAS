@@ -63,7 +63,7 @@ def main():
 
     if "--experiment" in sys.argv:
         from experiments.run_comparison import run_experiment
-        run_experiment()
+        run_experiment(use_llm="--llm" in sys.argv)
         return
 
     if "--experiment3" in sys.argv:
